@@ -18,7 +18,10 @@
  *                             [--pricing '{"default":{"input":1,"output":2,"cacheRead":0.1}}']
  *                             [--currency CNY]
  *                             [--format text|json|csv] [--table summary|workspace|daily|sessions]
+ *                             [--workspace <cwd>] [--since <时间>] [--until <时间>]
  *                             [--out <文件>]
+ *   --workspace / --since / --until 按会话工作区与创建时间过滤；
+ *   --model 需要 Host 的 analysis=events，投影 CLI 会明确拒绝。
  *
  *   --json 是 `--format json` 的别名，保留历史用法。
  *   JSON 与插件面板出自同一份 lib/report.js，字段契约见 docs/report-schema.md。
@@ -117,6 +120,14 @@ function formatPercent(ratio) {
   return Number.isFinite(ratio) ? `${(ratio * 100).toFixed(1)}%` : '—';
 }
 
+function parseTimeOption(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0) return Number.NaN;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return numeric;
+  return Date.parse(value);
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const home = resolveDshHome();
@@ -132,7 +143,31 @@ function main() {
     return;
   }
 
-  const normalized = raw.map(normalizeSession);
+  if (options.model !== undefined) {
+    process.stderr.write('--model 需要 analysis=events；直接读取投影缓存时没有模型维度。\n');
+    process.exitCode = 1;
+    return;
+  }
+
+  const since = parseTimeOption(options.since);
+  const until = parseTimeOption(options.until);
+  if (Number.isNaN(since) || Number.isNaN(until)) {
+    process.stderr.write('--since/--until 必须是毫秒时间戳或 ISO 日期。\n');
+    process.exitCode = 1;
+    return;
+  }
+  if (since !== undefined && until !== undefined && since > until) {
+    process.stderr.write('since 不能晚于 until。\n');
+    process.exitCode = 1;
+    return;
+  }
+
+  const normalized = raw.map(normalizeSession).filter((session) => {
+    if (typeof options.workspace === 'string' && options.workspace.length > 0 && session.cwd !== options.workspace) return false;
+    if (since !== undefined && session.createdAt < since) return false;
+    if (until !== undefined && session.createdAt > until) return false;
+    return true;
+  });
 
   let pricing;
   if (typeof options.pricing === 'string') {

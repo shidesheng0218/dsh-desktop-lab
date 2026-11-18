@@ -12,6 +12,7 @@ import { aggregate, filterByWindow, normalizeSession } from './core.js';
 
 /** 对外报告 schema 的版本号。字段集变更必须递增。 */
 export const SCHEMA_VERSION = 1;
+export const EVENT_SCHEMA_VERSION = 2;
 
 /**
  * 各导出表的列定义 —— JSON 的 `sessions` 与 CSV 的全部表都由这里派生，
@@ -99,6 +100,41 @@ export const TABLES = Object.freeze({
     ],
   },
 
+  models: {
+    description: '按模型一行（需要 analysis=events）',
+    columns: [
+      { key: 'provider', header: 'provider', get: (m) => m.provider ?? '' },
+      { key: 'model', header: 'model', get: (m) => m.model ?? '' },
+      { key: 'attempts', header: 'attempts', get: (m) => m.attempts },
+      { key: 'uncachedInputTokens', header: 'uncached_input_tokens', get: (m) => TOKENS.uncachedInput(m) },
+      { key: 'cacheReadTokens', header: 'cache_read_tokens', get: (m) => TOKENS.cacheRead(m) },
+      { key: 'cacheWriteTokens', header: 'cache_write_tokens', get: (m) => TOKENS.cacheWrite(m) },
+      { key: 'outputTokens', header: 'output_tokens', get: (m) => TOKENS.output(m) },
+      { key: 'totalTokens', header: 'total_tokens', get: (m) => TOKENS.total(m) },
+      { key: 'cacheHitRate', header: 'cache_hit_rate', get: (m) => TOKENS.cacheHitRate(m) },
+      { key: 'costAvailable', header: 'cost_available', get: (m) => m.cost.available },
+      { key: 'costComplete', header: 'cost_complete', get: (m) => m.cost.complete },
+      { key: 'costAmount', header: 'cost_amount', get: (m) => m.cost.amount },
+    ],
+  },
+
+  'event-daily': {
+    description: '按事件发生日期一行（需要 analysis=events）',
+    columns: [
+      { key: 'day', header: 'day', get: (d) => d.day },
+      { key: 'attempts', header: 'attempts', get: (d) => d.attempts },
+      { key: 'uncachedInputTokens', header: 'uncached_input_tokens', get: (d) => TOKENS.uncachedInput(d) },
+      { key: 'cacheReadTokens', header: 'cache_read_tokens', get: (d) => TOKENS.cacheRead(d) },
+      { key: 'cacheWriteTokens', header: 'cache_write_tokens', get: (d) => TOKENS.cacheWrite(d) },
+      { key: 'outputTokens', header: 'output_tokens', get: (d) => TOKENS.output(d) },
+      { key: 'totalTokens', header: 'total_tokens', get: (d) => TOKENS.total(d) },
+      { key: 'cacheHitRate', header: 'cache_hit_rate', get: (d) => TOKENS.cacheHitRate(d) },
+      { key: 'costAvailable', header: 'cost_available', get: (d) => d.cost.available },
+      { key: 'costComplete', header: 'cost_complete', get: (d) => d.cost.complete },
+      { key: 'costAmount', header: 'cost_amount', get: (d) => d.cost.amount },
+    ],
+  },
+
   sessions: {
     description: '按会话一行（最细粒度；需要 includeSessions）',
     columns: [
@@ -144,6 +180,10 @@ export function tableRows(report, table) {
       return report.byWorkspace;
     case 'daily':
       return report.byDay;
+    case 'models':
+      return Array.isArray(report.eventAnalysis?.byModel) ? report.eventAnalysis.byModel : null;
+    case 'event-daily':
+      return Array.isArray(report.eventAnalysis?.byDay) ? report.eventAnalysis.byDay : null;
     case 'sessions':
       // 绝不静默截断：没有 includeSessions 就没有这张表，
       // 而不是拿 topSessions 冒充全量。
@@ -164,6 +204,7 @@ export function tableRows(report, table) {
  * @param {number} [options.topN]
  * @param {number} [options.withoutCacheRecord] 只给 Host：多少会话没有缓存记录
  * @param {boolean} [options.includeSessions] 是否携带全量会话明细（导出用）
+ * @param {object} [options.eventAnalysis] 可选事件分析；提供时报告升级为 schemaVersion 2
  */
 export function buildReport(sessions, options = {}) {
   const now = Number.isFinite(options.now) ? options.now : Date.now();
@@ -180,7 +221,8 @@ export function buildReport(sessions, options = {}) {
     window: { kind: windowKind },
   });
 
-  report.schemaVersion = SCHEMA_VERSION;
+  report.schemaVersion = options.eventAnalysis === undefined ? SCHEMA_VERSION : EVENT_SCHEMA_VERSION;
+  if (options.eventAnalysis !== undefined) report.eventAnalysis = options.eventAnalysis;
   report.coverage = {
     listed: sessions.length,
     inWindow: windowed.length,

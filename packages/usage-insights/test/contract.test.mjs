@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeSession } from '../lib/core.js';
+import { UsageEventIndex } from '../lib/event-analysis.js';
 import { SCHEMA_VERSION, TABLES, buildReport, tableRows } from '../lib/report.js';
 import {
   CSV_CONTENT_TYPE,
@@ -286,4 +287,54 @@ test('tableRows 的表语义：summary 单行、sessions 缺明细返回 null', 
   assert.equal(tableRows(r, 'daily')[0], r.byDay[0]);
   assert.equal(tableRows(r, 'sessions'), null);
   assert.equal(tableRows(r, 'nope'), null);
+});
+
+
+function detailedReport() {
+  const index = new UsageEventIndex();
+  index.applySession({
+    session: { id: 'event-session', cwd: '/w' },
+    events: [
+      {
+        seq: 0,
+        time: Date.UTC(2026, 0, 1),
+        type: 'request/header',
+        data: { header: { config: { provider: 'provider-a', model: 'model-a' } } },
+      },
+      {
+        seq: 1,
+        time: Date.UTC(2026, 0, 1),
+        type: 'assistant/message',
+        data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 50 } },
+      },
+    ],
+  });
+  return buildReport([session()], {
+    eventAnalysis: index.getAnalysis({ pricing: { default: { input: 1, output: 2 } } }),
+  });
+}
+
+test('事件分析升级为 schemaVersion 2 并保留嵌套事件数据', () => {
+  const report = detailedReport();
+  assert.equal(report.schemaVersion, 2);
+  assert.equal(report.eventAnalysis.totals.attempts, 1);
+  assert.equal(report.eventAnalysis.byModel[0].model, 'model-a');
+});
+
+test('models 与 event-daily CSV 使用事件分析行源和统一定义', () => {
+  const report = detailedReport();
+  for (const table of ['models', 'event-daily']) {
+    const csv = toCsv(report, table);
+    assert.equal(csv.replace(UTF8_BOM, '').split('\n')[0], TABLES[table].columns.map((column) => column.header).join(','));
+    assert.equal(csv.replace(UTF8_BOM, '').trimEnd().split('\n').length, 2);
+    if (table === 'models') assert.match(csv, /model-a/);
+    assert.match(csv, /0\.0002/);
+  }
+});
+
+test('models 与 event-daily 缺少事件分析时明确报错', () => {
+  assert.equal(tableRows(report(), 'models'), null);
+  assert.equal(tableRows(report(), 'event-daily'), null);
+  assert.throws(() => toCsv(report(), 'models'), /eventAnalysis/);
+  assert.throws(() => toCsv(report(), 'event-daily'), /eventAnalysis/);
 });

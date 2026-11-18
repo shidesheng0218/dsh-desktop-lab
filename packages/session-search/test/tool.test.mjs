@@ -91,7 +91,14 @@ function makeCtx(options = {}) {
     logger: { info() {}, warn() {} },
     tools: {
       register(definition) {
-        registrations.push(definition);
+        const execute = definition.execute;
+        registrations.push({
+          ...definition,
+          execute: (args, exec = {}) => execute(args, {
+            agent: { session: { header: { cwd: '/w/alpha' } } },
+            ...exec,
+          }),
+        });
         return () => {};
       },
     },
@@ -130,7 +137,7 @@ function headersFixture() {
 /** 注册并取回唯一那个工具定义。 */
 function setup(options = {}, config = {}) {
   const ctx = makeCtx(options);
-  apply(ctx, config);
+  apply(ctx, { allowAllWorkspaces: true, ...config });
   assert.equal(ctx.registrations.length, 1, '应当只注册一个工具');
   return { ctx, tool: ctx.registrations[0] };
 }
@@ -424,4 +431,52 @@ test('execute 返回值全部是可无损 JSON 序列化的（不含 undefined/N
   const text = JSON.stringify(value);
   assert.doesNotMatch(text, /undefined|NaN|Infinity/);
   assert.deepEqual(JSON.parse(text), value);
+});
+
+
+test('默认只检索调用者当前工作区', async () => {
+  const { tool } = setup(
+    {
+      headers: headersFixture(),
+      documents: { 's-new': [document(1, 'hit')], 's-old': [document(2, 'hit')] },
+    },
+    { allowAllWorkspaces: false },
+  );
+
+  const value = await tool.execute({ query: 'hit' }, {});
+  assert.deepEqual(value.hits.map((hit) => hit.session_id), ['s-new']);
+  assert.match(value.notes, /caller workspace/i);
+});
+
+test('cwd 参数不能越过调用者工作区', async () => {
+  const { tool } = setup(
+    { headers: headersFixture(), documents: { 's-old': [document(1, 'hit')] } },
+    { allowAllWorkspaces: false },
+  );
+
+  await assert.rejects(() => tool.execute({ query: 'hit', cwd: '/w/beta' }, {}), /outside the caller workspace/);
+});
+
+test('缺少调用者工作区时拒绝检索而不是读取全部历史', async () => {
+  const { ctx, tool } = setup(
+    { headers: headersFixture(), documents: { 's-new': [document(1, 'hit')] } },
+    { allowAllWorkspaces: false },
+  );
+
+  await assert.rejects(() => tool.execute({ query: 'hit' }, { agent: undefined }), /caller workspace is unavailable/);
+  assert.equal(ctx.calls.listSessions, 0);
+});
+
+test('allowAllWorkspaces 显式放开后可以检索多个工作区', async () => {
+  const { tool } = setup(
+    {
+      headers: headersFixture(),
+      documents: { 's-new': [document(1, 'hit')], 's-old': [document(2, 'hit')] },
+    },
+    { allowAllWorkspaces: true },
+  );
+
+  const value = await tool.execute({ query: 'hit' }, {});
+  assert.equal(value.hits.length, 2);
+  assert.match(value.notes, /all workspaces/i);
 });

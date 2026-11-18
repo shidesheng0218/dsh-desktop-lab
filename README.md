@@ -17,7 +17,7 @@
 ## 🏆 项目亮点
 
 ### 工程质量保证
-- ✅ **163个测试用例** - usage-insights 86个 + session-search 54个 + devkit 23个
+- ✅ **203个测试用例** - usage-insights 108个 + session-search 58个 + devkit 37个
 - ✅ **31处变异测试** - 注入真实bug，100%被捕获，证明测试有效
 - ✅ **契约化导出** - JSON schemaVersion=1，CSV带BOM+公式注入防护
 - ✅ **API逐一核对** - 从官方已构建源码验证，不是猜的
@@ -98,12 +98,13 @@ node packages/usage-insights/test/report-real.mjs --format json
 node packages/usage-insights/test/report-real.mjs --format csv --table sessions --out usage.csv
 ```
 
-CSV 四个表：`summary`（一行总计）、`workspace`、`daily`、`sessions`（一行一个会话，最细粒度）。
-对外字段契约见 **[`docs/report-schema.md`](docs/report-schema.md)**：`schemaVersion: 1`，
-键集由契约测试冻结，字段只增不改不删。装了插件后同一份数据也能从 HTTP 取：
+CSV 六个表：`summary`、`workspace`、`daily`、`sessions`、`models`、`event-daily`。
+前四个是默认投影路径；后两个需要 `analysis=events`。默认报告契约是 `schemaVersion: 1`，
+显式事件分析升级为 `schemaVersion: 2`，字段只增不改不删。详见 **[`docs/report-schema.md`](docs/report-schema.md)**。
 
 ```
 GET /api/usage-insights?window=7d&format=csv&table=sessions
+GET /api/usage-insights?analysis=events&window=7d&format=csv&table=models
 ```
 
 ### 3. 配置价目表
@@ -126,15 +127,27 @@ Plugins 页面找到本插件、编辑它的 config 行：
         cacheWrite: 2
 ```
 
-**面板上的金额是估算，不是账单。** 官方投影缓存里没有路由/模型维度，
-所以全部 token 按同一条价目表折算；这个口径同时写在面板页脚和 `lib/pricing.js` 的注释里。
+**金额都是估算，不是账单。** 默认面板使用投影缓存和单条价目表。显式 `analysis=events` 时，
+还会读取 `request/header` 的模型/路由，支持 `pricing.models` 按模型或 `provider/model` 配置；
+未配置的模型会列入 `unpricedModels`，不会按 0 元静默处理。可选 `budget` 配置示例：
+
+```yaml
+    analysis: events
+    budget:
+      amount: 100       # 与 currency 同币种
+      period: day       # day | week | month
+      warningThreshold: 0.8
+```
+
+预算只在成本完整时计算，达到 80% 提醒、100% 超额，不做调用硬阻断。
 
 ### 4. 历史会话检索（`session-search`）
 
 > **版本选择**：DSH 0.2.1+ 已提供官方 **Session search**，含工作区授权、FTS5 排名、
 > 分页、事件读取和超时控制；需要这些能力时请优先启用官方 bundle。本插件转为维护模式，
-> 只保留给需要无索引、任意子串扫描的场景。它默认不按调用者工作区做授权，可能读取
-> 其他工作区，结果也会返回给模型；使用前请阅读 [`packages/session-search/SECURITY.md`](packages/session-search/SECURITY.md)。
+> 只保留给需要无索引、任意子串扫描的场景。默认只检索调用者当前工作区，只有显式配置
+> `allowAllWorkspaces: true` 才允许跨工作区；结果也会返回给模型，使用前请阅读
+> [`packages/session-search/SECURITY.md`](packages/session-search/SECURITY.md)。
 
 装法同上，把路径换成 `packages/session-search`。它是**纯 Host 插件、没有界面**——
 装好之后模型就多了一个工具 `search_past_sessions`，可以按字面量检索本机历史会话：
@@ -164,6 +177,7 @@ days         只搜最近 N 天创建的会话
   config:
     maxCandidateSessions: 40    # 上限 200
     maxHitsPerSession: 5        # 上限 50
+    # allowAllWorkspaces: true  # 仅确需跨工作区检索时显式开启，默认只搜当前工作区
 ```
 
 > **这个插件没有经过真实安装验证**，也没有在真实会话历史上跑过端到端——
@@ -176,6 +190,7 @@ days         只搜最近 N 天创建的会话
 
 ```
 dsh-devkit where              打印解析到的安装位置与发行版本
+dsh-devkit compat             只读检查当前安装所需的 Host/Client API（别名 doctor）
 dsh-devkit docs               抽取全部官方包 README 到 .cache/dsh-official/
 dsh-devkit source <pkg...>    抽取官方包已构建的 lib/ 源码（读真实 API 用）
 dsh-devkit search <关键词>    在已抽取文档里检索
@@ -213,23 +228,24 @@ packages/usage-insights/
 ├── lib/report.js       报告构建 + 导出列定义（CLI 与 Host 共用的唯一实现）
 ├── lib/export.js       CSV/JSON 序列化（含公式注入防护与 BOM）
 ├── lib/pricing.js      价目表与成本估算
+├── lib/event-analysis.js 事件索引：seq 游标、事件日期、模型/路由与预算（无正文快照）
 ├── client.js           Client 半边：左侧栏图标 + 面板（React，无构建步骤，zh/en 双语）
-└── test/               86 个用例
+└── test/               108 个用例
 
 packages/session-search/
 ├── index.js            纯 Host：手写工具定义并注册（不 import 任何官方包）
 ├── lib/search.js       纯逻辑：候选筛选 / 摘要截取 / 结果装配（无 DSH 依赖）
-└── test/               54 个用例
+└── test/               58 个用例
 ```
 
 取数链路（每一处 API 都从官方**已构建源码**核对，不是照 README 猜的）：
 
 ```
 ctx.sessionQuery.listSessions()                    // [{header, live, persisted}]，不读日志
-  └─ ctx.sessionProjectionCache.cachedSnapshot(header, keys)   // 同步、零 I/O
-       └─ lib/core.js aggregate()                 // 纯函数
-            └─ GET /api/usage-insights            // 连接层 exact Fetch 路由
-                 └─ client.js fetch() → 面板
+  ├─ 默认：ctx.sessionProjectionCache.cachedSnapshot(header, keys) // 同步、零 I/O
+  │    └─ lib/core.js aggregate() → GET /api/usage-insights → client.js 面板
+  └─ 可选：ctx.sessionQuery.readSession(id)        // analysis=events，完整日志 I/O
+       └─ lib/event-analysis.js 增量折叠 → schemaVersion 2 / models / event-daily
 ```
 
 挂载点沿用官方 shipped 代码验证过的两段式（对照 `dsh-client-ui-schedule`）：
@@ -247,9 +263,9 @@ ctx.slots.register({ name: 'main', key: 'usage-insights' }, Panel)   // key 必�
 
 **已验证：**
 
-- `packages/devkit/test` 23 个用例：校验器 20、文档与源码提取 3
-- `packages/usage-insights/test` 86 个用例：聚合核心 27、Host 集成 23、Client 契约 16、导出契约 19、真实 CLI 1
-- `packages/session-search/test` 54 个用例：纯逻辑 28（候选截断/Unicode 边界/排序）、工具注册与执行 26
+- `packages/devkit/test` 37 个用例：校验器 28、目录读取 2、文档与源码提取 3、CLI 3、模板自测 1
+- `packages/usage-insights/test` 108 个用例：聚合核心 27、事件分析 8、Host 集成 29、Client 契约 17、导出契约 22、真实 CLI 4
+- `packages/session-search/test` 58 个用例：纯逻辑 28（候选截断/Unicode 边界/排序）、工具注册与执行 30
 - **变异测试**：先后注入 23 个真实缺陷（按天重复累加、命中率分母用错、面板 key 不一致、
   字面颜色、成本退化 0 元、金额措辞丢失、时间窗只筛不标注、en 词典缺键、
   en 值写成中文、绕开 `t()` 硬编码、词典注册脱离 `ctx.effect`、
@@ -280,7 +296,7 @@ ctx.slots.register({ name: 'main', key: 'usage-insights' }, Panel)   // key 必�
   面板在真实 React 下的外观、模型是否真能调通 `search_past_sessions`——
   都还没有被观察过，需要你装一次确认。
 - **`session-search` 没有在真实会话历史上跑过端到端。** 它的候选筛选、摘要截取、
-  截断语义、注册形状都有测试覆盖（54 个用例、8 处变异全部被捕获），
+  截断语义、注册形状都有测试覆盖（58 个用例、8 处变异全部被捕获），
   但「真实日志喂进官方 `filterEvents` 会返回什么」只在假上下文里验证过，
   磁盘上真实的 zstd 多帧日志路径没有被这条链路跑通。**第一次使用时请留意耗时**：
   默认最多扫 40 个会话，若明显卡顿就把 `maxCandidateSessions` 调小。
@@ -296,9 +312,10 @@ ctx.slots.register({ name: 'main', key: 'usage-insights' }, Panel)   // key 必�
 
 ## 已知限制
 
-- **时间窗按「会话创建时间」筛选**，不是最后活动时间。官方投影缓存里没有可靠的最后活动字段。
-- **金额按单条价目表折算**，无法按模型分别计价——投影缓存的 `tokenUsage` 只有四个 token 桶，不含路由/模型。
-- **数据与最后一次 checkpoint 一样旧**（官方 write-behind 是 200 事件 / 5 秒一次），可能滞后；缓存缺失或损坏时仍须结合 coverage 与实际日志排查。
+- **默认投影时间窗按「会话创建时间」筛选**；只有 `analysis=events` 才按事件实际时间与最后活动时间分析。
+- **默认投影金额按单条价目表折算**；按模型计价必须使用事件模式，未配置模型会明确列入 `unpricedModels`。
+- **投影数据与最后一次 checkpoint 一样旧**（官方 write-behind 是 200 事件 / 5 秒一次），可能滞后；缓存缺失或损坏时仍须结合 coverage 与实际日志排查。
+- **事件慢路径仍读取完整日志**：seq 游标只减少重复折叠，不减少官方 `readSession()` 的全量 I/O；事件索引不保存消息正文。
 - **界面文案只有 zh / en 两种**。官方的 locale 回退链必须终止于 `en`，所以新增第三种语言要另外提供
   一份词典并声明回退链；当前词典写在 `client.js` 里（无构建步骤，不能 import JSON），
   `locale/*.json` 另有用处 —— 它们是宿主机读取的**插件卡片展示元数据**，与界面文案是两回事。
@@ -307,14 +324,14 @@ ctx.slots.register({ name: 'main', key: 'usage-insights' }, Panel)   // key 必�
 
 ## 路线图
 
-- 按事件实际发生时间统计趋势，并升级报告契约（当前按会话创建日聚合）
-- 按模型分别计价：读会话日志里的 `request/header` 拿路由，代价是放弃零 I/O
-- 成本预算告警：接 `shell.quota-notice` chain
+- 在面板中增加可选事件慢路径视图与索引进度，默认仍保持投影快路径。
+- 按 skill / subagent / MCP server 归因，复用事件日志而不是再建一套云端观测平台。
+- 成本预算硬阻断：只有明确需要进入模型路由层时才评估，当前仅提供本地提醒。
 
 ## 开发
 
 ```bash
-npm test          # 163 个用例：默认 161 个通过，2 个真实缓存用例跳过
+npm test          # 203 个用例：默认 201 个通过，2 个真实缓存用例跳过
 npm run test:real # 显式读取本机缓存，执行真实数据 + 模拟 Host 交叉验证
 npm run check     # 插件包静态校验
 npm run docs      # 刷新官方文档缓存并清理过期生成文件

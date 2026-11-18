@@ -6,12 +6,14 @@
 
 ### What Data is Accessed
 
-This plugin reads:
+The default projection path reads:
 - Session headers from `ctx.sessionQuery.listSessions()`, including session IDs, creation times, and workspace paths
 - Titles, token usage, session statistics, and context pressure through the Host projection-cache service
 - `~/.dsh/storages/session_projcache/sessions/*.json` directly only when the standalone CLI is used
 
-It does **not** read conversation message bodies. Session titles, session IDs, and absolute workspace paths can nevertheless be sensitive metadata and are included in relevant reports.
+The opt-in `analysis=events` path additionally calls `ctx.sessionQuery.readSession()`. That official API reads and replay-validates the **complete session log**, including message bodies. The event index retains only session IDs, workspace paths, event times, sequence numbers, turn/step coordinates, model/route names, and token buckets. It does not retain message bodies, titles, tool arguments, or model-visible text in its snapshots.
+
+Session titles, session IDs, model names, and absolute workspace paths can nevertheless be sensitive metadata and are included in relevant reports.
 
 ### Network and Export Boundary
 
@@ -23,17 +25,18 @@ It does **not** read conversation message bodies. Session titles, session IDs, a
 ### Data Processing
 
 All token aggregation and cost calculations happen **entirely on your local machine**:
-1. The Host plugin reads projection cache via DeepSeek Harness's built-in services
-2. Pure JavaScript functions in `lib/core.js` aggregate the data (zero I/O, zero imports of DSH packages)
-3. Results are served via local HTTP endpoint `/api/usage-insights`
-4. The Client panel fetches from this local endpoint and renders in your browser
+
+1. The default path reads projection cache via `cachedSnapshot()` and remains zero I/O.
+2. The explicit `analysis=events` slow path reads complete logs and incrementally folds only new sequence numbers. This reduces repeated aggregation work but **does not remove the official API's full-log I/O**.
+3. Results are served via local HTTP endpoint `/api/usage-insights`.
+4. The Client panel fetches from the projection endpoint by default; event analysis is available only on explicit request.
 
 ### Read-Only Operations
 
 This plugin **never modifies** any session data:
-- Session logs remain untouched
-- Projection cache is read synchronously via `cachedSnapshot()` (zero I/O)
+- Session logs and projection cache remain untouched
 - No write operations to `~/.dsh/` directory
+- Event snapshots contain usage cursors and aggregates, not conversation text
 
 ### Offline Usage
 
@@ -78,13 +81,14 @@ This plugin has zero runtime dependencies:
 You can verify the security claims by:
 1. Running static checks: `node packages/devkit/bin/dsh-devkit.mjs check packages/usage-insights`
 2. Reading the source code and tests
-3. Running tests: `npm test` (86 usage-insights cases, including export validation)
+3. Running tests: `npm test` (108 usage-insights cases, including export validation)
 4. Inspecting network traffic for plugin-initiated external requests
 
 ## Known Limitations
 
 - **Pricing data is user-provided**: No built-in price table to prevent accidentally using outdated/incorrect rates
-- **Checkpoint delay**: Data is as recent as the last checkpoint (official write-behind is 200 events / 5 seconds)
-- **Single-rate costing**: All tokens use one price table (projection cache lacks model/route dimensions)
+- **Checkpoint delay**: Projection data is as recent as the last checkpoint (official write-behind is 200 events / 5 seconds)
+- **Projection costing**: The default projection path uses one price table because projection cache lacks model/route dimensions; model-specific pricing requires the explicit event path
+- **Full-log I/O**: The event path avoids duplicate folding through its cursor but still reads each requested log in full through the official API
 
 These are design constraints from the official DeepSeek Harness architecture, not security issues.

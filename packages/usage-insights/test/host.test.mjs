@@ -28,6 +28,11 @@ function makeCtx(records, options = {}) {
         if (options.listFails === true) throw new Error('persistence 不可用');
         return records;
       },
+      readSession: async (id) => {
+        if (options.readSessionThrowsFor?.includes(id) === true) throw new Error('corrupt event log');
+        const header = records.find((record) => record.header.id === id)?.header;
+        return { session: header, events: options.eventLogs?.[id] ?? [] };
+      },
     },
     sessionProjectionCache: {
       cachedSnapshot: (header) => {
@@ -78,7 +83,7 @@ function setup(options = {}) {
     ],
     { values: VALUES, ...options },
   );
-  apply(ctx, { window: '7d', currency: 'CNY', topN: 5 });
+  apply(ctx, { window: '7d', currency: 'CNY', topN: 5, ...options.config });
   return ctx;
 }
 
@@ -438,4 +443,111 @@ test('CSV 导出与 JSON 报告出自同一份数据（总计一致）', async (
   assert.equal(Number(row.total_tokens), json.report.totals.tokens.total);
   assert.equal(Number(row.sessions), json.report.totals.sessions);
   assert.equal(Number(row.schema_version), json.report.schemaVersion);
+});
+
+
+function eventHeader(seq, model) {
+  return {
+    seq,
+    time: Date.now(),
+    type: 'request/header',
+    data: { header: { config: { provider: 'provider-a', model } } },
+  };
+}
+
+function eventUsage(seq, turn, inputTokens = 100, outputTokens = 50) {
+  return {
+    seq,
+    time: Date.now(),
+    type: 'assistant/message',
+    data: { turn, step: 1, usage: { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+  };
+}
+
+function detailedLogs() {
+  return {
+    s1: [eventHeader(0, 'model-a'), eventUsage(1, 1)],
+    s2: [eventHeader(0, 'model-b'), eventUsage(1, 1)],
+    s3: [],
+  };
+}
+
+test('analysis=events 返回 v2 事件分析，默认投影报告仍保持 v1', async () => {
+  const ctx = setup({
+    eventLogs: detailedLogs(),
+    config: { pricing: { default: { input: 1, output: 2 } } },
+  });
+
+  const detailed = await ctx.routes[0].fetch(request('http://127.0.0.1/api/usage-insights?analysis=events&window=all'));
+  assert.equal(detailed.status, 200);
+  const body = await detailed.json();
+  assert.equal(body.report.schemaVersion, 2);
+  assert.equal(body.report.eventAnalysis.totals.attempts, 2);
+  assert.equal(body.report.eventAnalysis.byModel.length, 2);
+  assert.equal(body.report.eventAnalysis.coverage.indexedSessions, 3);
+  assert.equal(body.report.eventAnalysis.coverage.fullLogReads, 3);
+  assert.equal(body.report.eventAnalysis.coverage.rawEventsRetained, false);
+  assert.equal(body.report.eventAnalysis.cost.complete, true);
+
+  const projected = await ctx.routes[0].fetch(request('http://127.0.0.1/api/usage-insights?window=all'));
+  const projectedBody = await projected.json();
+  assert.equal(projectedBody.report.schemaVersion, 1);
+  assert.equal('eventAnalysis' in projectedBody.report, false);
+});
+
+test('事件模式下单个日志读取失败被隔离并计入 coverage', async () => {
+  const ctx = setup({ eventLogs: detailedLogs(), readSessionThrowsFor: ['s2'] });
+  const response = await ctx.routes[0].fetch(request('http://127.0.0.1/api/usage-insights?analysis=events&window=all'));
+
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.report.eventAnalysis.totals.attempts, 1);
+  assert.equal(body.report.eventAnalysis.coverage.indexedSessions, 2);
+  assert.equal(body.report.eventAnalysis.coverage.unreadableSessions, 1);
+  assert.equal(body.report.eventAnalysis.coverage.fullLogReads, 3);
+});
+
+test('事件模式支持 model、since、until 与 workspace 过滤', async () => {
+  const ctx = setup({ eventLogs: detailedLogs() });
+  const route = ctx.routes[0];
+  const byModel = await (await route.fetch(request('http://127.0.0.1/api/usage-insights?analysis=events&model=model-a'))).json();
+  assert.equal(byModel.report.eventAnalysis.totals.attempts, 1);
+  assert.equal(byModel.report.eventAnalysis.byModel[0].model, 'model-a');
+
+  const future = Date.now() + 60_000;
+  const since = await (await route.fetch(request(`http://127.0.0.1/api/usage-insights?analysis=events&since=${future}`))).json();
+  assert.equal(since.report.eventAnalysis.totals.attempts, 0);
+  const until = await (await route.fetch(request('http://127.0.0.1/api/usage-insights?analysis=events&until=0'))).json();
+  assert.equal(until.report.eventAnalysis.totals.attempts, 0);
+  const workspace = await (await route.fetch(request('http://127.0.0.1/api/usage-insights?analysis=events&workspace=/no-match'))).json();
+  assert.equal(workspace.report.eventAnalysis.totals.attempts, 0);
+});
+
+test('投影模式拒绝事件专用参数和未知 analysis', async () => {
+  const ctx = setup();
+  for (const query of ['model=model-a', 'since=1', 'until=1', 'analysis=unknown']) {
+    const response = await ctx.routes[0].fetch(request(`http://127.0.0.1/api/usage-insights?${query}`));
+    assert.equal(response.status, 400, query);
+    const body = await response.json();
+    assert.equal(body.ok, false, query);
+  }
+});
+
+test('workspace 过滤在默认投影模式下也生效', async () => {
+  const ctx = setup();
+  const response = await ctx.routes[0].fetch(request('http://127.0.0.1/api/usage-insights?workspace=/no-match'));
+  const body = await response.json();
+  assert.equal(body.report.totals.sessions, 0);
+  assert.equal('eventAnalysis' in body.report, false);
+});
+
+
+test('事件专用 CSV 表在投影模式返回 400 而不是内部错误', async () => {
+  const ctx = setup();
+  for (const table of ['models', 'event-daily']) {
+    const response = await ctx.routes[0].fetch(request(`http://127.0.0.1/api/usage-insights?format=csv&table=${table}`));
+    assert.equal(response.status, 400, table);
+    const body = await response.json();
+    assert.equal(body.ok, false, table);
+  }
 });

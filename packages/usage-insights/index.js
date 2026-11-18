@@ -20,6 +20,7 @@
  * 所以取数失败被折成 HTTP 500 + JSON 错误体，面板能显示原因并重试。
  */
 import { normalizeSession } from './lib/core.js';
+import { UsageEventIndex } from './lib/event-analysis.js';
 import { TABLE_NAMES, TABLES, buildReport } from './lib/report.js';
 import { CSV_CONTENT_TYPE, JSON_CONTENT_TYPE, csvFilename, toCsv } from './lib/export.js';
 
@@ -44,12 +45,18 @@ export const inject = ['sessionQuery', 'sessionProjectionCache', 'connection'];
  * 折叠本身交给 `lib/report.js` 的 buildReport —— 与 CLI 用的是同一份实现，
  * 这样「面板显示的数」与「导出的数」不可能算出两个结果。
  * @param {object} ctx Cordis 上下文
- * @param {{pricing?:object, currency?:string, topN?:number}} config
+ * @param {{pricing?:object, currency?:string, topN?:number, budget?:object}} config
  * @param {string} windowKind
  * @param {boolean} includeSessions 是否携带全量会话明细（导出 sessions 表时必需）
+ * @param {object} options
  */
-async function collectReport(ctx, config, windowKind, includeSessions) {
-  const records = await ctx.sessionQuery.listSessions();
+async function collectReport(ctx, config, windowKind, includeSessions, options = {}) {
+  const workspace = typeof options.workspace === 'string' && options.workspace.length > 0
+    ? options.workspace
+    : undefined;
+  const records = (await ctx.sessionQuery.listSessions()).filter((record) =>
+    workspace === undefined || record?.header?.cwd === workspace,
+  );
 
   const sessions = [];
   let missingCache = 0;
@@ -73,6 +80,34 @@ async function collectReport(ctx, config, windowKind, includeSessions) {
     });
   }
 
+  let eventAnalysis;
+  if (options.analysis === 'events') {
+    const index = options.eventIndex ?? new UsageEventIndex();
+    for (const record of records) {
+      const header = record?.header;
+      if (header === undefined || header === null) {
+        index.recordUnreadable();
+        continue;
+      }
+      try {
+        const log = await ctx.sessionQuery.readSession(header.id);
+        index.applySession({ session: log?.session ?? header, events: log?.events ?? [] });
+      } catch {
+        index.recordUnreadable();
+      }
+    }
+    eventAnalysis = index.getAnalysis({
+      window: windowKind,
+      model: options.model,
+      workspace,
+      since: options.since,
+      until: options.until,
+      pricing: config.pricing,
+      currency: config.currency,
+      budget: config.budget,
+    });
+  }
+
   return buildReport(sessions.map(normalizeSession), {
     window: windowKind,
     pricing: config.pricing,
@@ -81,6 +116,7 @@ async function collectReport(ctx, config, windowKind, includeSessions) {
     // 让面板能如实说明「有多少会话没有缓存数据」。
     withoutCacheRecord: missingCache,
     includeSessions,
+    eventAnalysis,
   });
 }
 
@@ -104,9 +140,17 @@ function badRequest(message) {
   return jsonResponse({ ok: false, message }, 400);
 }
 
+function optionalTime(value) {
+  if (value === null) return undefined;
+  if (value.trim().length === 0) return Number.NaN;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return numeric;
+  return Date.parse(value);
+}
+
 /**
  * @param {object} ctx
- * @param {{window?:string, currency?:string, topN?:number, pricing?:object}} config
+ * @param {{window?:string, currency?:string, topN?:number, pricing?:object, analysis?:string, budget?:object, workspace?:string, model?:string}} config
  */
 export function apply(ctx, config = {}) {
   const settings = {
@@ -114,7 +158,12 @@ export function apply(ctx, config = {}) {
     currency: config.currency,
     topN: config.topN,
     pricing: config.pricing,
+    analysis: config.analysis ?? 'projection',
+    budget: config.budget,
+    workspace: config.workspace,
+    model: config.model,
   };
+  const eventIndex = new UsageEventIndex();
 
   // connection.fetch.register 内部已用 owner.effect 管理生命周期
   // （官方 session-log-export 同样直接调用），因此不再包一层 ctx.effect。
@@ -131,6 +180,7 @@ export function apply(ctx, config = {}) {
 
       const format = params.get('format') ?? 'json';
       const table = params.get('table') ?? 'summary';
+      const analysis = params.get('analysis') ?? settings.analysis;
 
       let response;
       try {
@@ -141,9 +191,33 @@ export function apply(ctx, config = {}) {
         if (format === 'csv' && !Object.hasOwn(TABLES, table)) {
           return badRequest(`未知的 table "${table}"；可用：${TABLE_NAMES.join(', ')}`);
         }
+        if (analysis !== 'projection' && analysis !== 'events') {
+          return badRequest(`未知的 analysis "${analysis}"；可用：projection, events`);
+        }
+        if (format === 'csv' && ['models', 'event-daily'].includes(table) && analysis !== 'events') {
+          return badRequest(`table "${table}" 只在 analysis=events 时可用`);
+        }
+        if (analysis !== 'events' && ['model', 'since', 'until'].some((key) => params.has(key))) {
+          return badRequest('model、since、until 只在 analysis=events 时可用');
+        }
+        const since = optionalTime(params.get('since'));
+        const until = optionalTime(params.get('until'));
+        if (Number.isNaN(since) || Number.isNaN(until)) {
+          return badRequest('since/until 必须是毫秒时间戳或 ISO 日期');
+        }
+        if (since !== undefined && until !== undefined && since > until) {
+          return badRequest('since 不能晚于 until');
+        }
 
         const includeSessions = format === 'csv' && table === 'sessions';
-        const report = await collectReport(ctx, settings, windowKind, includeSessions);
+        const report = await collectReport(ctx, settings, windowKind, includeSessions, {
+          analysis,
+          workspace: params.get('workspace') ?? settings.workspace,
+          model: params.get('model') ?? settings.model,
+          since,
+          until,
+          eventIndex,
+        });
 
         if (format === 'csv') {
           response = textResponse(toCsv(report, table), 200, CSV_CONTENT_TYPE, {

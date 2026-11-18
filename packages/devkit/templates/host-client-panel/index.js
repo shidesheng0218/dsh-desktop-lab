@@ -40,7 +40,7 @@ export function apply(ctx, config = {}) {
       const body = JSON.stringify(await payload());
       const response = new Response(body, {
         status: 200,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
       });
       if (request.method === 'GET') return response;
       // HEAD 要求没有响应体。

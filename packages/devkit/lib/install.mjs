@@ -58,9 +58,9 @@ export function openInstall(explicit) {
 
 /**
  * 判断某个 `@deepseek-ai/<pkg>/...` 相对路径在两种安装形态下的前缀。
- * 打包版是 `/dsh/node_modules/...`，源码 checkout 是 `/packages/<group>/<name>/...`，
- * 后者无法用统一前缀寻址，因此官方包文档提取只对打包版生效；
- * 源码 checkout 下会退回为扫描 `**\/README.md`。
+ * 打包版是 `dsh/node_modules/...`，源码 checkout 是 `packages/<group>/<name>/...`，
+ * 后者无法用统一前缀寻址，因此 docs/source 只支持含官方包目录前缀的打包形态，
+ * 不提供 checkout 的 README 回退扫描。
  */
 export function officialPackageRoot(source) {
   const probe = source.list().find((p) => p.includes('@deepseek-ai/'));

@@ -179,7 +179,9 @@ export function checkPackage(dir) {
   };
 
   if (manifest.name === undefined) push('error', 'manifest.no-name', 'package.json 缺少 name');
+  else if (typeof manifest.name !== 'string') push('error', 'manifest.invalid-name', 'package.json 的 name 必须是字符串');
   if (manifest.version === undefined) push('error', 'manifest.no-version', 'package.json 缺少 version');
+  else if (typeof manifest.version !== 'string') push('error', 'manifest.invalid-version', 'package.json 的 version 必须是字符串');
 
   const jsFiles = collectJs(root, root);
   if (jsFiles.length > 0 && manifest.type !== 'module') {
@@ -200,19 +202,30 @@ export function checkPackage(dir) {
 
   // ---- bundle patch ----
   if (summary.hasBundle) {
-    const patchRelative = manifest.dsh.bundle.patch;
-    let patchPath;
-    try {
-      patchPath = resolveManifestPath(root, patchRelative, 'dsh.bundle.patch');
-    } catch (error) {
-      push('error', 'bundle.patch-outside', error.message);
+    const patchValue = manifest.dsh.bundle.patch;
+    const patchRelatives = Array.isArray(patchValue) ? patchValue : [patchValue];
+    summary.patchRows = [];
+    if (patchRelatives.length === 0) {
+      push('error', 'bundle.patch-invalid', 'dsh.bundle.patch 必须至少包含一个补丁路径');
     }
-    if (patchPath === undefined || !fs.existsSync(patchPath)) {
-      if (patchPath !== undefined) push('error', 'bundle.patch-missing', `dsh.bundle.patch 指向 ${patchRelative}，但文件不存在`);
-    } else {
+    for (const patchRelative of patchRelatives) {
+      if (typeof patchRelative !== 'string') {
+        push('error', 'bundle.patch-invalid', 'dsh.bundle.patch 的每个补丁路径都必须是字符串');
+        continue;
+      }
+      let patchPath;
+      try {
+        patchPath = resolveManifestPath(root, patchRelative, 'dsh.bundle.patch');
+      } catch (error) {
+        push('error', 'bundle.patch-outside', error.message);
+      }
+      if (patchPath === undefined || !fs.existsSync(patchPath)) {
+        if (patchPath !== undefined) push('error', 'bundle.patch-missing', `dsh.bundle.patch 指向 ${patchRelative}，但文件不存在`);
+        continue;
+      }
       const { findings: patchFindings, rows } = lintPatch(fs.readFileSync(patchPath, 'utf8'));
       findings.push(...patchFindings);
-      summary.patchRows = rows.map((r) => r.id);
+      summary.patchRows.push(...rows.map((r) => r.id));
       for (const row of rows) {
         if (row.name === undefined) continue;
         // 行里指向本包的 name 必须与 package.json 的 name 完全一致，
@@ -235,14 +248,21 @@ export function checkPackage(dir) {
   }
 
   // ---- client half ----
-  if (summary.hasClient) {
+  if (summary.hasClient && (manifest.dsh.client === null || typeof manifest.dsh.client !== 'object' || Array.isArray(manifest.dsh.client))) {
+    push('error', 'client.invalid', 'dsh.client 必须是对象');
+  } else if (summary.hasClient) {
     const clientSpec = manifest.dsh.client;
     const exportPath = manifest.exports?.['./client'];
     if (exportPath === undefined) {
       push('error', 'client.no-export', '声明了 dsh.client，但 exports 里没有 "./client" 入口');
     }
-    const clientFiles = [exportPath, clientSpec.entry].filter((v) => typeof v === 'string');
+    const clientFiles = [exportPath, clientSpec.entry];
     for (const relative of clientFiles) {
+      if (relative === undefined) continue;
+      if (typeof relative !== 'string') {
+        push('error', 'client.entry-invalid', 'client 入口必须是包目录内的相对路径字符串');
+        continue;
+      }
       let clientPath;
       try {
         clientPath = resolveManifestPath(root, relative, 'client entry');
@@ -306,7 +326,10 @@ export function checkPackage(dir) {
   }
 
   // ---- 图标与展示元数据 ----
-    if (manifest.icon !== undefined) {
+  if (manifest.icon !== undefined) {
+    if (typeof manifest.icon !== 'string') {
+      push('error', 'icon.invalid', 'icon 必须是包目录内的相对路径字符串');
+    } else {
       // 边界检查必须排在存在性检查之前：越界路径同时也是「不存在的路径」，
       // 先报缺失会把真正的问题（宿主会拒绝这个包）掩盖成一个小笔误。
       const outside =
@@ -320,15 +343,26 @@ export function checkPackage(dir) {
         } catch (error) {
           push('error', 'icon.outside', error.message);
         }
-        if (iconPath !== undefined && !fs.existsSync(iconPath)) {
-          push('error', 'icon.missing', `manifest 声明 icon: ${manifest.icon}，但文件不存在`);
-        } else if (iconPath !== undefined) {
-          const stat = fs.statSync(iconPath);
-        if (stat.size > ICON_MAX_BYTES) {
-          push('error', 'icon.too-large', `图标 ${stat.size} 字节，超过 256 KiB 上限`);
-        }
-        if (!ICON_EXTENSIONS.has(path.extname(iconPath).toLowerCase())) {
-          push('warn', 'icon.format', `图标扩展名 ${path.extname(iconPath)} 不在 SVG/PNG/JPEG/WebP 之内`);
+        if (iconPath !== undefined) {
+          let stat;
+          try {
+            stat = fs.lstatSync(iconPath);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            push('error', 'icon.missing', `manifest 声明 icon: ${manifest.icon}，但文件不存在`);
+          }
+          if (stat !== undefined) {
+            if (!stat.isFile()) {
+              push('error', 'icon.not-file', 'icon 必须指向普通文件，不能是目录或符号链接');
+            } else {
+              if (stat.size > ICON_MAX_BYTES) {
+                push('error', 'icon.too-large', `图标 ${stat.size} 字节，超过 256 KiB 上限`);
+              }
+              if (!ICON_EXTENSIONS.has(path.extname(iconPath).toLowerCase())) {
+                push('warn', 'icon.format', `图标扩展名 ${path.extname(iconPath)} 不在 SVG/PNG/JPEG/WebP 之内`);
+              }
+            }
+          }
         }
       }
     }

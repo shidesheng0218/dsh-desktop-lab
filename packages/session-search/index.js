@@ -169,10 +169,22 @@ async function attachTitles(ctx, hits, signal) {
  * @param {object} args 模型给的参数
  * @param {AbortSignal|undefined} signal 调用方取消信号
  * @param {{maxCandidateSessions:number, maxHitsPerSession:number}} limits
+ * @param {{callerCwd?:string, allowAllWorkspaces?:boolean}} access
  */
-async function search(ctx, args, signal, limits) {
+async function search(ctx, args, signal, limits, access = {}) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   if (query.length === 0) throw new Error('query must be a non-empty string');
+
+  const allowAllWorkspaces = access.allowAllWorkspaces === true;
+  const callerCwd = typeof access.callerCwd === 'string' && access.callerCwd.length > 0
+    ? access.callerCwd
+    : undefined;
+  if (!allowAllWorkspaces && callerCwd === undefined) {
+    throw new Error('caller workspace is unavailable; cross-session search requires an agent-bound workspace');
+  }
+  if (!allowAllWorkspaces && typeof args.cwd === 'string' && args.cwd.length > 0 && args.cwd !== callerCwd) {
+    throw new Error('session target is outside the caller workspace');
+  }
 
   // listSessions 返回的是 [{header, live, persisted}]，候选筛选要的是 header 本身。
   // 忘了这层解包会让筛选条件全部落空、扫描量为 0——集成测试抓过一次。
@@ -182,7 +194,9 @@ async function search(ctx, args, signal, limits) {
     .filter((header) => header !== null && header !== undefined);
 
   const selection = selectCandidates(headers, {
-    cwd: typeof args.cwd === 'string' && args.cwd.length > 0 ? args.cwd : undefined,
+    cwd: allowAllWorkspaces
+      ? (typeof args.cwd === 'string' && args.cwd.length > 0 ? args.cwd : undefined)
+      : callerCwd,
     days: Number.isInteger(args.days) ? args.days : undefined,
     sessionId: typeof args.session_id === 'string' && args.session_id.length > 0 ? args.session_id : undefined,
     max: limits.maxCandidateSessions,
@@ -228,7 +242,7 @@ async function search(ctx, args, signal, limits) {
 
   await attachTitles(ctx, hits, signal);
 
-  return assembleResult(hits, {
+  const result = assembleResult(hits, {
     limit: normalizeLimit(args?.limit),
     maxHitsPerSession: limits.maxHitsPerSession,
     truncated: selection.truncated,
@@ -240,6 +254,8 @@ async function search(ctx, args, signal, limits) {
       cappedSessions,
     },
   });
+  result.notes = `${result.notes} Scope: ${allowAllWorkspaces ? 'all workspaces' : `caller workspace ${callerCwd}`}.`;
+  return result;
 }
 
 /** 把内部形状映射成 output.schema 声明的对外形状。 */
@@ -283,7 +299,7 @@ function renderResult(args, value) {
 
 /**
  * @param {object} ctx
- * @param {{maxCandidateSessions?:number, maxHitsPerSession?:number}} config
+ * @param {{maxCandidateSessions?:number, maxHitsPerSession?:number, allowAllWorkspaces?:boolean}} config
  */
 export function apply(ctx, config = {}) {
   const limits = {
@@ -307,7 +323,10 @@ export function apply(ctx, config = {}) {
     // 只读工具：允许并行调用。执行管线读的是 definition 上的这个函数
     // （dsh-tools 里 `tool.isConcurrencySafe(exec.arguments) === true ? 'parallel' : 'exclusive'`）。
     isConcurrencySafe: () => true,
-    execute: async (args, exec) => toOutput(await search(ctx, args, exec?.signal, limits)),
+    execute: async (args, exec) => toOutput(await search(ctx, args, exec?.signal, limits, {
+      callerCwd: exec?.agent?.session?.header?.cwd,
+      allowAllWorkspaces: config.allowAllWorkspaces === true,
+    })),
     presentCall: (args) => ({
       card: 'generic',
       title: `Search past sessions: ${args.query}`,

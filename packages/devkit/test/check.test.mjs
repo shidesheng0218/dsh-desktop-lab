@@ -210,3 +210,111 @@ for (const [label, statement] of [
     assert.ok(codes(findings).includes('client.forbidden-require'), JSON.stringify(findings, null, 2));
   });
 }
+
+
+test('dsh.client 不是对象时返回校验错误而不是抛异常', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.dsh.client = null;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  let findings;
+  assert.doesNotThrow(() => {
+    ({ findings } = checkPackage(dir));
+  });
+  assert.ok(codes(findings).includes('client.invalid'), JSON.stringify(findings, null, 2));
+});
+
+test('client 入口不是字符串时返回校验错误而不是静默跳过', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.exports['./client'] = 123;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  let findings;
+  assert.doesNotThrow(() => {
+    ({ findings } = checkPackage(dir));
+  });
+  assert.ok(codes(findings).includes('client.entry-invalid'), JSON.stringify(findings, null, 2));
+});
+
+test('icon 不是字符串时返回校验错误而不是抛异常', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.icon = true;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  let findings;
+  assert.doesNotThrow(() => {
+    ({ findings } = checkPackage(dir));
+  });
+  assert.ok(codes(findings).includes('icon.invalid'), JSON.stringify(findings, null, 2));
+});
+
+
+test('name 不是字符串时返回校验错误', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.name = null;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  const { findings } = checkPackage(dir);
+  assert.ok(codes(findings).includes('manifest.invalid-name'), JSON.stringify(findings, null, 2));
+});
+
+test('version 不是字符串时返回校验错误', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.version = 1.1;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  const { findings } = checkPackage(dir);
+  assert.ok(codes(findings).includes('manifest.invalid-version'), JSON.stringify(findings, null, 2));
+});
+
+
+test('icon 指向目录时返回校验错误而不是当作普通图片文件', () => {
+  const dir = makeCleanPackage();
+  const iconPath = path.join(dir, 'icon.svg');
+  fs.rmSync(iconPath);
+  fs.mkdirSync(iconPath);
+
+  const { findings } = checkPackage(dir);
+  assert.ok(codes(findings).includes('icon.not-file'), JSON.stringify(findings, null, 2));
+});
+
+
+test('bundle.patch 支持按顺序执行多个补丁文件', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.dsh.bundle.patch = ['./cordis.patch.yml', './extra.yml'];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  fs.writeFileSync(
+    path.join(dir, 'extra.yml'),
+    '- insert:\n    - id: extra-row\n      name: "@deepseek-ai/dsh-session-query"\n',
+  );
+
+  const { findings, summary } = checkPackage(dir);
+  assert.deepEqual(findings, [], JSON.stringify(findings, null, 2));
+  assert.deepEqual(summary.patchRows, ['clean-panel', 'extra-row']);
+});
+
+test('bundle.patch 数组包含非字符串成员时返回校验错误而不是抛异常', () => {
+  const dir = makeCleanPackage();
+  const manifestPath = path.join(dir, 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.dsh.bundle.patch = ['./cordis.patch.yml', 42];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  let findings;
+  assert.doesNotThrow(() => {
+    ({ findings } = checkPackage(dir));
+  });
+  assert.ok(codes(findings).includes('bundle.patch-invalid'), JSON.stringify(findings, null, 2));
+});

@@ -124,7 +124,7 @@ export function openDirectory(dir) {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
       const stat = fs.lstatSync(full);
-      if (stat.isSymbolicLink()) throw new Error(`目录包含不支持的符号链接: ${full}`);
+      if (stat.isSymbolicLink()) continue;
       const next = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       if (stat.isDirectory()) walk(full, next, depth + 1);
       else if (stat.isFile()) paths.push(next);
@@ -139,8 +139,13 @@ export function openDirectory(dir) {
       const full = path.resolve(resolved, ...parts);
       if (full !== resolved && !full.startsWith(rootPrefix)) return null;
       try {
+        let current = resolved;
+        for (const segment of parts) {
+          current = path.join(current, segment);
+          if (fs.lstatSync(current).isSymbolicLink()) return null;
+        }
         const stat = fs.lstatSync(full);
-        if (!stat.isFile() || stat.isSymbolicLink()) return null;
+        if (!stat.isFile()) return null;
         return fs.readFileSync(full);
       } catch { return null; }
     },

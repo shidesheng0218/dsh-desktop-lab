@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `dsh-devkit compat` / `doctor`：只读检查当前安装的 Host/Client API，已在 DSH 0.2.2-rc.3 验证
+- `dsh.bundle.patch` 支持官方允许的有序补丁文件数组
+- `usage-insights` 新增 `analysis=events` 慢路径：按事件实际日期、模型和路由统计，支持模型价目表及 day/week/month 预算提醒
+- 事件索引支持 seq 游标、快照恢复、流式样本替换，以及重试前样本结清后与新样本累加；默认投影报告仍为 schemaVersion 1，事件报告为 schemaVersion 2
+- 新增 `models` 与 `event-daily` CSV 表，以及 workspace/model/since/until 过滤
+- 投影 CLI 支持 workspace/since/until；不支持的 model 参数会明确报错
+- 脚手架自带可执行 Host 测试和 no-store JSON 响应
+- 共 203 个测试用例；默认 201 个通过，另 2 个真实缓存用例按需启用
+
+### Changed
+
+- `session-search` 默认只检索调用者当前工作区，只有 `allowAllWorkspaces: true` 才允许跨工作区；结果 notes 明确授权范围
+
+### Fixed
+
+- `dsh-devkit where` 恢复读取 asar 与目录安装形态的发行版本
+- 目录安装形态跳过符号链接，同时阻止通过中间链接目录读取包外文件
+- 插件校验器对非对象 `dsh.client`、非字符串 client 入口和 icon 返回结构化错误，不再崩溃或静默跳过
+- 插件校验器拒绝非字符串 `name` / `version`，以及指向目录或符号链接的 icon
+- 实验性 SDK 补齐当前插件使用的类型声明与 ESM 包声明
+
 ## [0.1.1] - 2026-10-27
 
 ### Fixed

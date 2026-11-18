@@ -1,50 +1,46 @@
 # 用量报告导出契约
 
-**`schemaVersion: 1`**
+**`schemaVersion: 1`（默认投影）/ `schemaVersion: 2`（显式事件分析）**
 
-这份文档是 `@local/dsh-usage-insights` 对外数据的**稳定契约**。目标是让外部工具
-（脚本、看板、数仓、agent）可以安全地消费它，而不必读插件源码。
+这份文档是 `@local/dsh-usage-insights` 对外数据的稳定契约。面板、CLI 与导出都使用
+`lib/report.js`，避免不同入口算出不同结果。
 
-**稳定性承诺**：`schemaVersion` 不变时，字段**只增不改不删**。任何删除、重命名或
-语义变更都必须递增 `schemaVersion`。这条承诺由
-[`packages/usage-insights/test/contract.test.mjs`](../packages/usage-insights/test/contract.test.mjs)
-冻结键集来强制——无意的改动会让测试红。
-
----
-
-## 一、为什么需要这份契约
-
-插件面板显示的数字与导出的数字**出自同一份 `lib/report.js`**。这不是实现细节，而是
-契约的一部分：如果两条路径各算一遍，它们会以最难排查的方式漂移（同一份数据、两个数字）。
+**稳定性承诺**：同一 schemaVersion 下，字段只增不改不删。删除、重命名或语义变更必须递增
+schemaVersion。默认投影路径继续使用 v1；只有显式 `analysis=events` 才返回带嵌套
+`eventAnalysis` 的 v2。
 
 ---
 
-## 二、两个入口
+## 一、入口与参数
 
 ### 1. HTTP（Host 半边）
 
 ```
-GET /api/usage-insights?window=<24h|7d|30d|all>&format=<json|csv>&table=<表名>
+GET /api/usage-insights?window=<24h|7d|30d|all>&analysis=<projection|events>&format=<json|csv>&table=<表名>
 ```
 
-| 参数 | 默认 | 取值 | 说明 |
-|---|---|---|---|
-| `window` | 插件 config 的 `window`（默认 `7d`） | `24h` `7d` `30d` `all` | 非法值**回退**到 config 默认值 |
-| `format` | `json` | `json` `csv` | 非法值**返回 400**（不静默回退） |
-| `table` | `summary` | `summary` `workspace` `daily` `sessions` | 仅 `format=csv` 有效；非法值返回 400 |
-
-`HEAD` 与 `GET` 同状态码同响应头，但无响应体。
-
-**响应头**
-
-| format | content-type | 额外 |
+| 参数 | 默认 | 取值与行为 |
 |---|---|---|
-| `json` | `application/json; charset=utf-8` | — |
-| `csv` | `text/csv; charset=utf-8` | `content-disposition: attachment; filename="usage-insights-<table>-<window>-<YYYY-MM-DD>.csv"` |
+| `window` | 插件 config 的 `window`（默认 `7d`） | `24h` `7d` `30d` `all`；非法值回退到 config 默认值 |
+| `analysis` | `projection` | `projection` 使用零 I/O 投影缓存；`events` 通过 `readSession()` 读取完整日志 |
+| `format` | `json` | `json` `csv`；非法值返回 400 |
+| `table` | `summary` | `summary` `workspace` `daily` `sessions` `models` `event-daily`；非法值返回 400 |
+| `workspace` | 不限 | 按 header.cwd 精确过滤，两种 analysis 都可用 |
+| `model` | 不限 | 按模型或 `provider/model` 过滤，仅 `analysis=events` 可用 |
+| `since` | 不限 | 事件时间下界（含），毫秒时间戳或 ISO 日期，仅 `analysis=events` 可用 |
+| `until` | 不限 | 事件时间上界（含），格式同上，且不得早于 since |
 
-两种格式都带 `cache-control: no-store`。
+时间组合规则：显式 `since` 会替代 window 下界；单独显式 `until` 不套用 window 下界，表示“截至该时间”。
+两者同时出现时按两个边界共同过滤。
 
-**错误**：统一返回 JSON `{ ok: false, message }`。`400` = 参数非法；`500` = 取数失败（`message` 里有原因）。
+`model`、`since`、`until` 在 projection 模式返回 400。`models`、`event-daily` 在非事件模式
+也返回 400，而不是把缺数据当成服务器错误。
+
+`HEAD` 与 `GET` 同状态码同响应头，但无响应体。JSON content-type 为
+`application/json; charset=utf-8`；CSV 为 `text/csv; charset=utf-8`，并带
+`content-disposition`。两种格式都有 `cache-control: no-store`。
+
+错误统一为 `{ ok: false, message }`：400 = 参数或表选择错误；500 = 实际取数失败。
 
 ### 2. CLI
 
@@ -52,126 +48,200 @@ GET /api/usage-insights?window=<24h|7d|30d|all>&format=<json|csv>&table=<表名>
 node packages/usage-insights/test/report-real.mjs \
   [--window 24h|7d|30d|all] [--top 10] \
   [--pricing '<JSON>'] [--currency CNY] \
+  [--workspace <cwd>] [--since <时间>] [--until <时间>] \
   [--format text|json|csv] [--table <表名>] [--out <文件>]
 
 # --json 是 --format json 的别名，保留历史用法
 ```
 
 CLI 直接读 `<DSH_HOME>/storages/session_projcache/sessions/*.json`，**不需要装插件**。
-它的 JSON 外层多三个字段：`home`、`dir`、`skipped`，`report` 内部与 HTTP 完全一致。
+`--workspace` 按 cwd 精确过滤，`--since/--until` 按**会话创建时间**过滤。
+`--model` 会明确失败：投影缓存没有模型维度，不能伪造模型分析。
+
+CLI 的 JSON 外层多 `home`、`dir`、`skipped`；`report` 内部与 HTTP 的投影报告一致。
 
 ---
 
-## 三、JSON 报告
+## 二、JSON 报告
+
+### 1. 默认投影报告（v1）
 
 ```jsonc
 {
   "schemaVersion": 1,
-  "generatedAt": 1791183802786,     // 毫秒时间戳
+  "generatedAt": 1791183802786,
   "window": { "kind": "7d" },
   "currency": "CNY",
   "totals":   { /* 见下 */ },
   "cost":     { /* 见下 */ },
-  "byWorkspace": [ /* 工作区表 */ ],
-  "byDay":       [ /* 按天表，最多 30 天 */ ],
-  "topSessions": [ /* Token 最多的 N 个会话，N = config.topN，默认 10 */ ],
+  "byWorkspace": [],
+  "byDay":       [],
+  "topSessions": [],
   "coverage": { "listed": 6, "inWindow": 6, "withoutCacheRecord": 0 },
-  "sessions": [ /* 仅当 includeSessions 时出现；见「不静默截断」 */ ]
+  "sessions": [ /* 仅 includeSessions 时出现 */ ]
 }
 ```
 
-### `totals`
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `sessions` | int | 窗内会话数 |
-| `sessionsWithUsage` | int | 其中有 token 记录的 |
-| `liveSessions` | int | 当前仍活跃的 |
-| `openSteps` | int | 有未闭合 step 的会话数 |
-| `tokens` | object | 见下 |
-| `stats` | object | 见下 |
+`totals` 包含 `sessions`、`sessionsWithUsage`、`liveSessions`、`openSteps`、`tokens`、`stats`。
 
 `tokens`：`uncachedInputTokens` `cacheReadTokens` `cacheWriteTokens` `outputTokens`
-`billableInput`（= 前三者之和）`total`（= `billableInput` + `outputTokens`）
-`cacheHitRate`（= `cacheReadTokens / (cacheReadTokens + uncachedInputTokens)`，
-**分母不含 cacheWrite**；无可缓存输入时为 `null`）
+`billableInput`（前三者之和）`total`（billableInput + outputTokens）`cacheHitRate`
+（cacheReadTokens / (cacheReadTokens + uncachedInputTokens)，分母不含 cacheWrite）。
 
-`stats`：`turns` `steps` `llmMs` `toolMs` `wallMs` `decodeMs` `decodeTokens`
+`stats`：`turns` `steps` `llmMs` `toolMs` `wallMs` `decodeMs` `decodeTokens`。
 
-### `cost`
+默认 `cost` 在未配置价目表时为：
 
-未配置价目表：`{ "available": false, "currency": "CNY", "reason": "no-price-table" }`
+```json
+{ "available": false, "currency": "CNY", "reason": "no-price-table" }
+```
 
-已配置：`{ "available": true, "currency", "amount", "basis": "aggregate-single-rate", "price": {...} }`
+配置后为 `{ "available": true, "currency", "amount", "basis": "aggregate-single-rate", "price": {...} }`。
+投影缓存没有模型维度，因此该路径按单条费率估算，不是账单。
 
-> **这不是账单。** 官方 287 个包里不存在任何货币价格数据，金额完全来自使用者配置的价目表。
-> 投影缓存不含路由/模型维度，因此**全部 token 按同一条费率折算**（`basis` 字段即此含义）。
+### 2. 事件分析（v2）
 
-### `coverage`
+v2 保留 v1 的投影字段，并新增 `eventAnalysis`。默认面板不需要读取它；只有显式请求事件模式
+才产生：
 
-| 字段 | 说明 |
-|---|---|
-| `listed` | 列出的会话总数 |
-| `inWindow` | 落在时间窗内的 |
-| `withoutCacheRecord` | 没有投影缓存记录的（只出现在 Host 路径；CLI 用 `skipped` 表示损坏文件数） |
+```jsonc
+{
+  "schemaVersion": 2,
+  "eventAnalysis": {
+    "totals": {
+      "sessions": 2,
+      "attempts": 4,
+      "tokens": { /* 与 v1 相同的 token 桶 */ },
+      "lastActivity": 1791183802786
+    },
+    "byDay": [
+      {
+        "day": "2026-01-31",
+        "attempts": 2,
+        "tokens": {},
+        "cost": { "available": true, "complete": true, "currency": "CNY", "amount": 0.0004 }
+      }
+    ],
+    "byModel": [
+      {
+        "provider": "provider-a",
+        "model": "model-a",
+        "attempts": 2,
+        "tokens": {},
+        "cost": { "available": true, "complete": true, "currency": "CNY", "amount": 0.0004 }
+      }
+    ],
+    "cost": {
+      "available": true,
+      "complete": false,
+      "currency": "CNY",
+      "amount": 0.0004,
+      "basis": "model-rates",
+      "unpricedModels": ["model-b"]
+    },
+    "budget": {
+      "available": true,
+      "period": "day",
+      "limit": 10,
+      "amount": 8.2,
+      "currency": "CNY",
+      "ratio": 0.82,
+      "warning": true,
+      "exceeded": false
+    },
+    "coverage": {
+      "readSessions": 3,
+      "indexedSessions": 2,
+      "unreadableSessions": 1,
+      "fullLogReads": 3,
+      "incrementalFold": true,
+      "rawEventsRetained": false
+    }
+  }
+}
+```
+
+关键语义：
+
+- `byDay` 按**事件实际发生日**聚合，不是会话创建日；最多保留最近 30 个有用量事件的日期。
+- 同一 turn/step 的流式 usage 只保留最终样本；`llm/retry-started` 将前一样本结清保留，
+  重试后的新样本再独立累加，避免重复或漏算。快照恢复也保留这种多 attempt 关系。
+- `cost.complete=false` 表示部分模型没有价格；`unpricedModels` 列出它们，不能按 0 元静默处理。
+- 没有任何价目表时，cost 与 budget 都以 `reason: no-price-table` 标记不可用。
+- 预算支持 `day`（本地当天）、`week`（最近 7 个本地日）、`month`（本地当月），独立于报表时间窗。
+  `warningThreshold` 默认 0.8，`ratio >= 1` 时 `exceeded=true`。只有成本完整时 budget 才可用。
+- `fullLogReads` 明确记录官方 API 的完整日志读取次数。`incrementalFold=true` 只表示增量折叠，
+  **不表示增量 I/O**。
+
+### 3. 模型价目表
+
+事件模式支持 `provider/model`、模型名和 default 回退：
+
+```json
+{
+  "default": { "input": 2, "output": 8, "cacheRead": 0.2, "cacheWrite": 2 },
+  "models": {
+    "model-a": { "input": 1, "output": 4 },
+    "provider-a/model-b": { "input": 3, "output": 6 }
+  }
+}
+```
+
+单位均为每 100 万 token。未配置某模型时进入 `unpricedModels`，其成本不参与合计，且
+`cost.complete=false`。
 
 ---
 
-## 四、CSV
+## 三、CSV
 
-### 四个表
+### 1. 六张表
 
 | 表 | 一行代表 | 需要的调用方式 |
 |---|---|---|
-| `summary` | 整个报告 | 默认 |
-| `workspace` | 一个工作区 | — |
-| `daily` | 一个本地日期 | — |
-| `sessions` | **一个会话**（最细粒度） | 必须 `includeSessions` / `--table sessions` |
+| `summary` | 整个投影报告 | 默认 |
+| `workspace` | 一个工作区 | 默认 |
+| `daily` | 一个会话创建日 | 默认 |
+| `sessions` | 一个会话 | 必须 `includeSessions` / `--table sessions` |
+| `models` | 一个 provider/model | 必须 `analysis=events` |
+| `event-daily` | 一个事件发生日 | 必须 `analysis=events` |
 
-列名见 `lib/report.js` 的 `TABLES`——那是 JSON 与 CSV 共用的唯一列定义。
+列名统一来自 `lib/report.js` 的 `TABLES`，JSON 与 CSV 不会分别定义。
 
-### 三条必须知道的行为
+### 2. 输出规则
 
-**1. 输出带 UTF-8 BOM（`EF BB BF`）。**
-Excel 不带 BOM 打开 UTF-8 CSV 会中文乱码。程序化消费方需要自行剥掉前三个字节。
-注意 `Response.text()` 按 WHATWG 规范会**自动**剥掉 BOM，所以用 `arrayBuffer()` 才能看到它。
+**BOM**：CSV 以 UTF-8 BOM（`EF BB BF`）开头，便于 Excel 正确显示中文。程序化消费方需要
+自行剥掉前三个字节；`Response.text()` 会自动剥 BOM，检查原始字节应使用 `arrayBuffer()`。
 
-**2. 公式注入防护。**
-以 `=` `+` `@` 或制表符/回车开头的单元格会被加上前导单引号 `'` 降级为文本——
-否则 Excel / Numbers 会把它当公式执行。`-` 开头**仅在不构成合法数字时**才加引号，
-所以 `-42` 和 `-1.5e3` 保持原样，不会被误伤成文本。
+**公式注入防护**：以 `=` `+` `@` 或制表符/回车开头的单元格会添加前导单引号。`-` 开头
+仅在不构成合法数字时才添加，因此 `-42` 和 `-1.5e3` 不会被误伤。
 
-**3. 遵循 RFC 4180 转义**：含 `"` `,` `\n` `\r` 的值整体加双引号，内部的 `"` 双写。
+**RFC 4180 转义**：含 `"` `,` `\n` `\r` 的值整体加双引号，内部 `"` 双写。
 
-### 不静默截断
+### 3. 不静默截断或伪造数据
 
-`sessions` 表**只在真正拿到全量明细时才生成**。如果报告没有携带明细，
-`toCsv(report, 'sessions')` 会**抛错**，而不是退化成用 `topSessions`（默认只有 10 条）冒充全量。
-这是刻意的：一份看起来完整、实际被截断的导出，比一次明确的失败危险得多。
-
----
-
-## 五、明确的已知限制（属于契约的一部分）
-
-- **时间窗按「会话创建时间」筛选**，不是最后活动时间。官方投影缓存没有可靠的最后活动字段。
-- **金额按单条费率折算**，无法按模型分别计价。
-- **数据与最后一次 checkpoint 一样旧**（官方 write-behind 是 200 事件 / 5 秒一次），可能滞后；缓存缺失或损坏时须结合 coverage 与实际日志排查。
-- **没有归因**：无法回答「哪个 skill / subagent / MCP server 花了多少钱」。
-  投影缓存不含该维度；补上它需要读会话日志并放弃零 I/O。
-- `byDay` 最多保留最近 30 天（报告层面），CSV 与 JSON 一致。
+- `sessions` 缺少全量明细时抛错，不使用 topSessions 冒充全量。
+- `models`、`event-daily` 缺少 `eventAnalysis` 时抛错；HTTP 在非事件模式返回 400。
+- 单个会话事件日志不可读时计入 `unreadableSessions`，其余会话仍返回，不会假装索引完整。
 
 ---
 
-## 六、消费示例
+## 四、已知限制
+
+- 默认投影窗口按会话创建时间筛选；事件窗口按事件时间筛选。
+- 投影数据与最后一次 checkpoint 一样旧（官方 write-behind 为 200 事件 / 5 秒）。
+- 事件索引只保存游标、usage、时间、模型和路由，不保存消息正文；但官方 `readSession()`
+  仍会读取完整日志，因此慢路径不能宣称零 I/O 或增量 I/O。
+- 当前没有按 skill、subagent、MCP server 的归因，也没有预算硬阻断。
+- 真实 GUI/Loader 安装与真实日志端到端仍需单独验证。
+
+---
+
+## 五、消费示例
 
 ```bash
-# 导出全部会话明细为 CSV，直接给表格软件
+# 默认投影：全部会话明细
 node packages/usage-insights/test/report-real.mjs --window 30d --format csv --table sessions --out usage.csv
 
-# 程序化消费：剥 BOM 后按列名取值
-node packages/usage-insights/test/report-real.mjs --format json | node -e "
-let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
-  const {report}=JSON.parse(s);
-  console.log(report.schemaVersion, report.totals.tokens.total);
-});"
+# 事件模式：按模型和实际事件时间获取
+GET '/api/usage-insights?analysis=events&window=7d&model=model-a&format=csv&table=models'
 ```

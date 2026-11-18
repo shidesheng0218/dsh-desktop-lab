@@ -55,10 +55,13 @@ export function toCsv(report, table) {
   }
   const rows = tableRows(report, table);
   if (rows === null) {
-    throw new Error(
-      `导出 "${table}" 表需要全量会话明细，但报告未携带。` +
-        '请在构建报告时传 includeSessions: true，而不是用 topSessions 静默截断。',
-    );
+    if (table === 'sessions') {
+      throw new Error(
+        `导出 "${table}" 表需要全量会话明细，但报告未携带。` +
+          '请在构建报告时传 includeSessions: true，而不是用 topSessions 静默截断。',
+      );
+    }
+    throw new Error(`导出 "${table}" 表需要 eventAnalysis；请使用 analysis=events。`);
   }
 
   const header = spec.columns.map((column) => csvCell(column.header)).join(',');

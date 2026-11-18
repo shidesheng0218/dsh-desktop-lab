@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openInstall, resolveInstall } from '../lib/install.mjs';
+import { checkCompatibility } from '../lib/compat.mjs';
 import { extractDocs, extractSource, searchDocs } from '../lib/extract.mjs';
 import { scaffold } from '../lib/scaffold.mjs';
 import { checkPackage } from '../lib/check.mjs';
@@ -75,6 +76,7 @@ function usage() {
       '  source <pkg...>   抽取指定官方包已构建的 lib/ 源码',
       '  search <关键词>   在已抽取文档里检索',
       '  where             打印 DSH 安装位置与发行版本',
+      '  compat            只读检查当前安装所需的插件 API（别名 doctor）',
       '  scaffold <目录>   从模板生成插件包',
       '  check <目录>      校验插件包',
       '  install <目录>    打印 GUI 安装指引',
@@ -103,7 +105,7 @@ function commandWhere(options) {
   const source = openInstall(options.app);
   let version;
   try {
-    const raw = source.read('/package.json');
+    const raw = source.read('package.json');
     if (raw !== null) version = JSON.parse(raw.toString('utf8')).version;
   } finally {
     source.close();
@@ -115,6 +117,20 @@ function commandWhere(options) {
     process.stdout.write(`${bold('形态')}          ${result.format}\n`);
     process.stdout.write(`${bold('发行版本')}      ${version ?? dim('未知')}\n`);
   }
+}
+
+function commandCompat(options) {
+  const result = checkCompatibility({ app: options.app });
+  if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else {
+    process.stdout.write(`${bold('DSH 安装位置')}  ${result.install}\n`);
+    process.stdout.write(`${bold('形态')}          ${result.format}\n`);
+    process.stdout.write(`${bold('发行版本')}      ${result.version ?? dim('未知')}\n`);
+    for (const check of result.checks) {
+      process.stdout.write(`  ${check.ok ? green('✓') : red('✗')} ${check.message}\n`);
+    }
+  }
+  if (!result.ok) process.exitCode = 1;
 }
 
 function commandDocs(options) {
@@ -278,6 +294,8 @@ const COMMANDS = {
   source: commandSource,
   search: commandSearch,
   where: commandWhere,
+  compat: commandCompat,
+  doctor: commandCompat,
   scaffold: commandScaffold,
   check: commandCheck,
   install: commandInstall,

@@ -21,7 +21,8 @@ Returned excerpts can contain sensitive conversation text, tool arguments, tool 
 
 ### Data Processing
 
-Search and snippet construction happen on your local machine:
+Search and snippet construction happen on your local machine. By default, candidates are first restricted to the caller workspace from `exec.agent.session.header.cwd`; `allowAllWorkspaces: true` is required to disable that boundary. The returned notes identify the effective scope.
+
 1. The model calls the `search_past_sessions` tool with a query string
 2. The plugin filters session headers locally (by cwd/sessionId/days if specified)
 3. For matched sessions, official `filterEvents()` is called to find keyword matches
@@ -84,7 +85,7 @@ You can verify the security claims by:
 ## Known Limitations
 
 - **Real-log integration**: The plugin uses official services for multi-frame zstd logs, but that end-to-end path remains unverified in v0.1.1
-- **Workspace scope**: There is no caller-derived workspace authorization. All sessions are candidates unless `cwd`, `session_id`, or `days` narrows them
+- **Workspace scope**: By default, only sessions in the caller's current workspace are candidates. The caller workspace comes from `exec.agent.session.header.cwd`; a missing caller workspace fails closed. `cwd` cannot broaden this boundary. Set `allowAllWorkspaces: true` only when cross-workspace search is intentional
 - **Performance on large histories**: Candidate and result caps do not interrupt a full `filterEvents()` read or bound its result array. Adjust `maxCandidateSessions` if needed
 - **No semantic search**: This is whitespace-flexible literal matching, not embedding-based similarity search
 

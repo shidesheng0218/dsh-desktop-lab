@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openInstall, officialPackageRoot } from './install.mjs';
 
-/** 官方包在归档中的目录前缀形如 `/dsh/node_modules/@deepseek-ai/dsh-xxx/`。 */
+/** 官方包在归档中的目录前缀形如 `dsh/node_modules/@deepseek-ai/dsh-xxx/`。 */
 function packageFilePattern(root) {
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`^${escaped}@deepseek-ai/([^/]+)/(.+)$`);

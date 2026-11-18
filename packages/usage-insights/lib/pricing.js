@@ -48,9 +48,8 @@ export function normalizePrice(entry) {
 /**
  * 从价目表里取一条。
  *
- * 只有 `default` 会被用到：投影缓存里的 `tokenUsage` 只有四个 token 桶，
- * **不带路由/模型信息**，因此按模型分别计价在这一层是不可能的。
- * 这一点在 README 的「已知限制」里向使用者说明。
+ * 投影缓存路径只使用 default；事件分析可先匹配 `provider/model` 或模型名，
+ * 再回退到 default。投影没有模型维度，但事件日志的 request/header 可以提供。
  * @param {Record<string, unknown>|undefined} pricing
  * @returns {{input:number,output:number,cacheRead:number,cacheWrite:number}|null}
  */
@@ -74,4 +73,25 @@ export function estimateCost(tokens, price) {
       tokens.cacheWriteTokens * price.cacheWrite) /
     PRICE_UNIT_TOKENS;
   return Number.isFinite(amount) ? amount : null;
+}
+
+
+/** 按 provider/model 选择价格，未匹配时回退到 default 或直接给出的费率。 */
+export function resolveModelPrice(pricing, { provider, model } = {}) {
+  if (pricing === null || typeof pricing !== 'object') return null;
+  if (pricing.models !== null && typeof pricing.models === 'object') {
+    const route = `${provider}/${model}`;
+    if (Object.hasOwn(pricing.models, route)) return normalizePrice(pricing.models[route]);
+    if (Object.hasOwn(pricing.models, model)) return normalizePrice(pricing.models[model]);
+  }
+  if (Object.hasOwn(pricing, 'default')) return normalizePrice(pricing.default);
+  if (Object.hasOwn(pricing, 'models')) return null;
+  return resolvePrice(pricing);
+}
+
+/** 是否存在至少一条可用费率，用于区分「没有配置」和「某模型未配置」。 */
+export function hasPriceTable(pricing) {
+  if (resolveModelPrice(pricing) !== null) return true;
+  if (pricing?.models === null || typeof pricing?.models !== 'object') return false;
+  return Object.values(pricing.models).some((entry) => normalizePrice(entry) !== null);
 }
