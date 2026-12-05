@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 新增 `models` 与 `event-daily` CSV 表，以及 workspace/model/since/until 过滤
 - 投影 CLI 支持 workspace/since/until；不支持的 model 参数会明确报错
 - 脚手架自带可执行 Host 测试和 no-store JSON 响应
-- 共 203 个测试用例；默认 201 个通过，另 2 个真实缓存用例按需启用
+- `usage-insights` 面板支持工作区筛选、按当前筛选下载 summary/workspace/daily/sessions 四种 CSV，以及窗口内缺投影缓存警告
+- 共 237 个测试用例；默认 235 个通过，另 2 个真实缓存用例按需启用
 
 ### Changed
 
@@ -24,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `dsh-devkit docs` / `source` / `scaffold` 在清理或覆盖前拒绝输出根及内部符号链接，避免条件性包外写删和同一命令内的部分更新
 - `dsh-devkit where` 恢复读取 asar 与目录安装形态的发行版本
 - 目录安装形态跳过符号链接，同时阻止通过中间链接目录读取包外文件
 - 插件校验器对非对象 `dsh.client`、非字符串 client 入口和 icon 返回结构化错误，不再崩溃或静默跳过

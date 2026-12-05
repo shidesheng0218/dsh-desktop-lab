@@ -203,6 +203,7 @@ export function tableRows(report, table) {
  * @param {string} [options.currency]
  * @param {number} [options.topN]
  * @param {number} [options.withoutCacheRecord] 只给 Host：多少会话没有缓存记录
+ * @param {number} [options.withoutCacheRecordInWindow] 只给 Host：窗口内多少会话没有缓存记录
  * @param {boolean} [options.includeSessions] 是否携带全量会话明细（导出用）
  * @param {object} [options.eventAnalysis] 可选事件分析；提供时报告升级为 schemaVersion 2
  */
@@ -228,6 +229,9 @@ export function buildReport(sessions, options = {}) {
     inWindow: windowed.length,
     ...(Number.isInteger(options.withoutCacheRecord)
       ? { withoutCacheRecord: options.withoutCacheRecord }
+      : {}),
+    ...(Number.isInteger(options.withoutCacheRecordInWindow)
+      ? { withoutCacheRecordInWindow: options.withoutCacheRecordInWindow }
       : {}),
   };
 

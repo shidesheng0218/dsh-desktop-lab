@@ -25,7 +25,7 @@ GET /api/usage-insights?window=<24h|7d|30d|all>&analysis=<projection|events>&for
 | `analysis` | `projection` | `projection` 使用零 I/O 投影缓存；`events` 通过 `readSession()` 读取完整日志 |
 | `format` | `json` | `json` `csv`；非法值返回 400 |
 | `table` | `summary` | `summary` `workspace` `daily` `sessions` `models` `event-daily`；非法值返回 400 |
-| `workspace` | 不限 | 按 header.cwd 精确过滤，两种 analysis 都可用 |
+| `workspace` | 插件 config 的 `workspace`；未配置时不限 | 按 header.cwd 精确过滤，两种 analysis 都可用；显式 `workspace=` 覆盖 config 并表示全部工作区 |
 | `model` | 不限 | 按模型或 `provider/model` 过滤，仅 `analysis=events` 可用 |
 | `since` | 不限 | 事件时间下界（含），毫秒时间戳或 ISO 日期，仅 `analysis=events` 可用 |
 | `until` | 不限 | 事件时间上界（含），格式同上，且不得早于 since |
@@ -41,6 +41,25 @@ GET /api/usage-insights?window=<24h|7d|30d|all>&analysis=<projection|events>&for
 `content-disposition`。两种格式都有 `cache-control: no-store`。
 
 错误统一为 `{ ok: false, message }`：400 = 参数或表选择错误；500 = 实际取数失败。
+
+成功 JSON 的外层还包含实际生效的筛选和可选工作区：
+
+```jsonc
+{
+  "ok": true,
+  "window": "7d",
+  "workspace": "/absolute/path/to/project", // 全部工作区时为 null
+  "facets": {
+    "workspaces": [
+      { "cwd": "/absolute/path/to/project", "label": "project" }
+    ]
+  },
+  "generatedAt": 1791183802786,
+  "report": { "schemaVersion": 1 }
+}
+```
+
+`facets.workspaces` 从一次 `listSessions()` 的**未过滤全集**派生，按 `cwd` 去重和字典序排序，不随当前 workspace 筛选缩小。`cwd` 是筛选值；`label` 仅用于显示，重复 label 由 Client 改用完整 `cwd` 区分。facets 是 HTTP 外层元数据，不进入共享 `report`，也不改变 schemaVersion。缺省请求继承 config.workspace，显式 `workspace=` 则覆盖它并表示全部；无匹配 workspace 返回空报告和完整 facets，不是 400。
 
 ### 2. CLI
 
@@ -77,12 +96,14 @@ CLI 的 JSON 外层多 `home`、`dir`、`skipped`；`report` 内部与 HTTP 的�
   "byWorkspace": [],
   "byDay":       [],
   "topSessions": [],
-  "coverage": { "listed": 6, "inWindow": 6, "withoutCacheRecord": 0 },
+  "coverage": { "listed": 6, "inWindow": 6, "withoutCacheRecord": 0, "withoutCacheRecordInWindow": 0 },
   "sessions": [ /* 仅 includeSessions 时出现 */ ]
 }
 ```
 
 `totals` 包含 `sessions`、`sessionsWithUsage`、`liveSessions`、`openSteps`、`tokens`、`stats`。
+
+`coverage.listed` 是当前 workspace 候选会话数，`inWindow` 是落在当前创建时间窗内的数量。`withoutCacheRecord` 统计候选全集内缺缓存记录；Host 可选提供的 `withoutCacheRecordInWindow` 只统计窗口内缺缓存记录，是前者的子集。CLI 未提供该字段时不会伪造为 0。新增字段是向后兼容的可选增量，默认投影报告仍为 `schemaVersion: 1`。
 
 `tokens`：`uncachedInputTokens` `cacheReadTokens` `cacheWriteTokens` `outputTokens`
 `billableInput`（前三者之和）`total`（billableInput + outputTokens）`cacheHitRate`
@@ -205,7 +226,9 @@ v2 保留 v1 的投影字段，并新增 `eventAnalysis`。默认面板不需要
 | `models` | 一个 provider/model | 必须 `analysis=events` |
 | `event-daily` | 一个事件发生日 | 必须 `analysis=events` |
 
-列名统一来自 `lib/report.js` 的 `TABLES`，JSON 与 CSV 不会分别定义。
+列名统一来自 `lib/report.js` 的 `TABLES`，JSON 与 CSV 不会分别定义。面板提供前四张投影表的下载入口；事件专用的 `models` 和 `event-daily` 仍只通过显式 API 请求使用。
+
+下载语义是“按链接中的实际 `window/workspace` **重新生成**”，不是上一屏响应的字节快照，因此下载报告的 `generatedAt` 可以与面板不同。链接始终显式携带 window 和 workspace（全部工作区为 `workspace=`），不会因 config 默认值而改变筛选。默认投影报告保持 `schemaVersion: 1`，本次外层 facets 与 coverage 可选增量不改变 CSV 表结构。
 
 ### 2. 输出规则
 

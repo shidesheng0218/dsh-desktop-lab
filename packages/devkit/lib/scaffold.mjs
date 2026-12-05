@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertSafeOutputFile, assertSafeOutputPath, prepareOutputRoot } from './output-paths.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const TEMPLATES_DIR = path.resolve(HERE, '..', 'templates');
@@ -102,27 +103,35 @@ export function scaffold(options) {
   if (fs.existsSync(target) && fs.readdirSync(target).length > 0 && options.force !== true) {
     throw new Error(`目标目录 ${target} 非空。加 --force 覆盖已有文件。`);
   }
+  const outputRoot = prepareOutputRoot(target);
 
-  const written = [];
-  (function copy(from, to) {
-    fs.mkdirSync(to, { recursive: true });
+  // 第一阶段：枚举模板并预检所有目标，避免复制到一半才发现危险路径。
+  const files = [];
+  (function collect(from, prefix = '') {
     for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
       const childFrom = path.join(from, entry.name);
-      // 模板内文件名不含占位符，直接沿用。
-      const childTo = path.join(to, entry.name);
+      const relative = path.join(prefix, entry.name);
       if (entry.isSymbolicLink()) throw new Error(`模板包含不支持的符号链接: ${childFrom}`);
-      if (entry.isDirectory()) {
-        copy(childFrom, childTo);
-        continue;
-      }
-      const content = substitute(fs.readFileSync(childFrom, 'utf8'), tokens, entry.name);
-      if (fs.existsSync(childTo) && fs.lstatSync(childTo).isSymbolicLink()) {
-        throw new Error(`目标路径不能是符号链接: ${childTo}`);
-      }
-      fs.writeFileSync(childTo, content);
-      written.push(path.relative(target, childTo));
+      if (entry.isDirectory()) collect(childFrom, relative);
+      else files.push({ from: childFrom, relative, name: entry.name });
     }
-  })(source, target);
+  })(source);
+
+  for (const file of files) {
+    assertSafeOutputFile(outputRoot, file.relative);
+    assertSafeOutputPath(outputRoot, path.dirname(file.relative));
+  }
+
+  // 第二阶段：全部目标安全后才写入。
+  const written = [];
+  for (const file of files) {
+    const childTo = assertSafeOutputFile(outputRoot, file.relative);
+    fs.mkdirSync(path.dirname(childTo), { recursive: true });
+    assertSafeOutputFile(outputRoot, file.relative);
+    const content = substitute(fs.readFileSync(file.from, 'utf8'), tokens, file.name);
+    fs.writeFileSync(childTo, content);
+    written.push(file.relative);
+  }
 
   return { target, written: written.sort(), panelId, rowId };
 }

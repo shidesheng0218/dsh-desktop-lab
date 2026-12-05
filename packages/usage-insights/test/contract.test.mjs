@@ -69,6 +69,7 @@ function report(options = {}) {
     now: Date.UTC(2026, 9, 5, 12, 0, 0),
     includeSessions: options.includeSessions,
     withoutCacheRecord: options.withoutCacheRecord,
+    withoutCacheRecordInWindow: options.withoutCacheRecordInWindow,
   });
 }
 
@@ -183,6 +184,14 @@ test('coverage 反映「列了多少 / 落在窗内多少 / 多少没有缓存�
   assert.deepEqual(r.coverage, { listed: 1, inWindow: 1, withoutCacheRecord: 3 });
   // withoutCacheRecord 是 Host 专属信息；CLI 不传时不应凭空出现一个 0
   assert.deepEqual(keys(report().coverage), ['inWindow', 'listed']);
+});
+
+test('coverage 可选增加窗口内缺缓存计数且不升级 schema', () => {
+  const r = report({ withoutCacheRecord: 1, withoutCacheRecordInWindow: 1 });
+  assert.equal(r.schemaVersion, 1);
+  assert.equal(r.coverage.withoutCacheRecord, 1);
+  assert.equal(r.coverage.withoutCacheRecordInWindow, 1);
+  assert.ok(!('withoutCacheRecordInWindow' in report().coverage));
 });
 
 /* ---------------------------------------------------------------- CSV */

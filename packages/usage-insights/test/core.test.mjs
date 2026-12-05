@@ -9,6 +9,7 @@ import test from 'node:test';
 import {
   aggregate,
   filterByWindow,
+  isCreatedAtInWindow,
   normalizeSession,
 } from '../lib/core.js';
 import { estimateCost, normalizePrice, resolvePrice } from '../lib/pricing.js';
@@ -187,6 +188,19 @@ test('时间窗按会话创建时间筛选', () => {
 test('未知时间窗取值时不做筛选，而不是返回空', () => {
   const sessions = [normalizeSession({ header: header(), values: values() })];
   assert.equal(filterByWindow(sessions, { kind: '不存在的窗口' }).length, 1);
+});
+
+test('共享创建时间 helper 与 filterByWindow 使用同一边界', () => {
+  const now = 200_000_000;
+  const since = now - 24 * 60 * 60 * 1000;
+  assert.equal(isCreatedAtInWindow(since, { kind: '24h', now }), true);
+  assert.equal(isCreatedAtInWindow(since - 1, { kind: '24h', now }), false);
+  assert.equal(isCreatedAtInWindow(0, { kind: 'all', now }), true);
+  assert.equal(isCreatedAtInWindow(0, { kind: 'unknown', now }), true);
+  assert.deepEqual(
+    filterByWindow([{ createdAt: since }, { createdAt: since - 1 }], { kind: '24h', now }),
+    [{ createdAt: since }],
+  );
 });
 
 /* -------------------------------------------------------------------- 聚合 */

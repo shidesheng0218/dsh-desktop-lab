@@ -123,6 +123,18 @@ export function normalizeSession(entry) {
 }
 
 /**
+ * 判断会话创建时间是否落在窗口内；未知窗口与 all 不做筛选。
+ * @param {unknown} createdAt
+ * @param {{kind?:string, now?:number}} [window]
+ */
+export function isCreatedAtInWindow(createdAt, window = {}) {
+  const span = WINDOWS[window?.kind ?? 'all'];
+  if (span === undefined) return true;
+  const now = numberOr(window?.now, Date.now());
+  return numberOr(createdAt) >= now - span;
+}
+
+/**
  * 按时间窗筛选。
  *
  * 诚实口径：用的是会话**创建时间**（header.createdAt），不是最后一次活动时间。
@@ -132,12 +144,7 @@ export function normalizeSession(entry) {
  * @param {{kind:string, now?:number}} window
  */
 export function filterByWindow(sessions, window) {
-  const kind = window?.kind ?? 'all';
-  const span = WINDOWS[kind];
-  if (span === undefined) return sessions;
-  const now = numberOr(window?.now, Date.now());
-  const since = now - span;
-  return sessions.filter((session) => session.createdAt >= since);
+  return sessions.filter((session) => isCreatedAtInWindow(session.createdAt, window));
 }
 
 function localDayKey(ms) {

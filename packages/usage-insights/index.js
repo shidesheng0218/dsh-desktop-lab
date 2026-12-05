@@ -19,7 +19,7 @@
  * 为什么不在 Host 侧做任何会失败的事：apply() 抛异常会拖垮整个 profile，
  * 所以取数失败被折成 HTTP 500 + JSON 错误体，面板能显示原因并重试。
  */
-import { normalizeSession } from './lib/core.js';
+import { isCreatedAtInWindow, normalizeSession } from './lib/core.js';
 import { UsageEventIndex } from './lib/event-analysis.js';
 import { TABLE_NAMES, TABLES, buildReport } from './lib/report.js';
 import { CSV_CONTENT_TYPE, JSON_CONTENT_TYPE, csvFilename, toCsv } from './lib/export.js';
@@ -39,6 +39,14 @@ const VALID_WINDOWS = new Set(['24h', '7d', '30d', 'all']);
  */
 export const inject = ['sessionQuery', 'sessionProjectionCache', 'connection'];
 
+function normalizeWorkspace(value) {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function workspaceFacet(cwd) {
+  return { cwd, label: cwd.split('/').filter(Boolean).pop() ?? cwd };
+}
+
 /**
  * 从 Host 服务取数并折叠成报告。
  *
@@ -51,15 +59,25 @@ export const inject = ['sessionQuery', 'sessionProjectionCache', 'connection'];
  * @param {object} options
  */
 async function collectReport(ctx, config, windowKind, includeSessions, options = {}) {
-  const workspace = typeof options.workspace === 'string' && options.workspace.length > 0
-    ? options.workspace
-    : undefined;
-  const records = (await ctx.sessionQuery.listSessions()).filter((record) =>
+  const allRecords = await ctx.sessionQuery.listSessions();
+  const facetMap = new Map();
+  for (const record of allRecords) {
+    const cwd = normalizeWorkspace(record?.header?.cwd);
+    if (cwd !== undefined && !facetMap.has(cwd)) facetMap.set(cwd, workspaceFacet(cwd));
+  }
+  const facets = {
+    workspaces: [...facetMap.values()].sort((a, b) => (a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0)),
+  };
+
+  const workspace = normalizeWorkspace(options.workspace);
+  const records = allRecords.filter((record) =>
     workspace === undefined || record?.header?.cwd === workspace,
   );
+  const now = Date.now();
 
   const sessions = [];
   let missingCache = 0;
+  let missingCacheInWindow = 0;
 
   for (const record of records) {
     const header = record?.header;
@@ -71,7 +89,12 @@ async function collectReport(ctx, config, windowKind, includeSessions, options =
       // 单个会话的缓存读失败不应让整份报告失败。
       snapshot = undefined;
     }
-    if (snapshot === undefined) missingCache += 1;
+    if (snapshot === undefined) {
+      missingCache += 1;
+      if (isCreatedAtInWindow(header.createdAt, { kind: windowKind, now })) {
+        missingCacheInWindow += 1;
+      }
+    }
     sessions.push({
       header,
       values: snapshot?.values ?? {},
@@ -108,16 +131,19 @@ async function collectReport(ctx, config, windowKind, includeSessions, options =
     });
   }
 
-  return buildReport(sessions.map(normalizeSession), {
+  const report = buildReport(sessions.map(normalizeSession), {
     window: windowKind,
+    now,
     pricing: config.pricing,
     currency: config.currency,
     topN: config.topN,
     // 让面板能如实说明「有多少会话没有缓存数据」。
     withoutCacheRecord: missingCache,
+    withoutCacheRecordInWindow: missingCacheInWindow,
     includeSessions,
     eventAnalysis,
   });
+  return { report, facets };
 }
 
 function textResponse(body, status, contentType, extraHeaders = {}) {
@@ -210,9 +236,10 @@ export function apply(ctx, config = {}) {
         }
 
         const includeSessions = format === 'csv' && table === 'sessions';
-        const report = await collectReport(ctx, settings, windowKind, includeSessions, {
+        const workspace = normalizeWorkspace(params.get('workspace') ?? settings.workspace);
+        const { report, facets } = await collectReport(ctx, settings, windowKind, includeSessions, {
           analysis,
-          workspace: params.get('workspace') ?? settings.workspace,
+          workspace,
           model: params.get('model') ?? settings.model,
           since,
           until,
@@ -227,6 +254,8 @@ export function apply(ctx, config = {}) {
           response = jsonResponse({
             ok: true,
             window: windowKind,
+            workspace: workspace ?? null,
+            facets,
             generatedAt: report.generatedAt,
             report,
           });

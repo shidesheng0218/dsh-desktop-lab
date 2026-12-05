@@ -64,6 +64,12 @@ function record(id, values, extra = {}) {
   };
 }
 
+function workspaceRecord(id, cwd, createdAt = Date.now() - 60_000) {
+  return record(id, undefined, {
+    header: { id, formatVersion: 4, createdAt, cwd, isSeeded: false },
+  });
+}
+
 function usage(uncachedInputTokens, outputTokens, cacheReadTokens = 0) {
   return { tokenUsage: { totals: { uncachedInputTokens, outputTokens, cacheReadTokens } } };
 }
@@ -126,6 +132,107 @@ test('GET 返回完整报告，聚合结果正确', async () => {
   assert.equal(body.report.topSessions.length, 2);
 });
 
+test('facets 来自未过滤全集、去重排序且每次请求只读一次会话列表', async () => {
+  const alpha = '/Users/example/project-alpha';
+  const beta = '/Users/example/project-beta';
+  const ctx = makeCtx(
+    [
+      workspaceRecord('alpha', alpha),
+      workspaceRecord('beta', beta),
+      workspaceRecord('beta-duplicate', beta),
+      workspaceRecord('empty-cwd', ''),
+      workspaceRecord('null-cwd', null),
+      workspaceRecord('invalid-cwd', 42),
+    ],
+    { values: { alpha: VALUES.s1 } },
+  );
+  apply(ctx, { window: 'all' });
+
+  let listCalls = 0;
+  let readSessionCalls = 0;
+  const listSessions = ctx.sessionQuery.listSessions;
+  const readSession = ctx.sessionQuery.readSession;
+  ctx.sessionQuery.listSessions = async (...args) => {
+    listCalls += 1;
+    return listSessions(...args);
+  };
+  ctx.sessionQuery.readSession = async (...args) => {
+    readSessionCalls += 1;
+    return readSession(...args);
+  };
+
+  const response = await ctx.routes[0].fetch(request(
+    `http://127.0.0.1/api/usage-insights?window=all&workspace=${encodeURIComponent(alpha)}`,
+  ));
+  const body = await response.json();
+  assert.equal(listCalls, 1);
+  assert.equal(body.workspace, alpha);
+  assert.deepEqual(body.facets.workspaces, [
+    { cwd: alpha, label: 'project-alpha' },
+    { cwd: beta, label: 'project-beta' },
+  ]);
+  assert.equal(body.report.coverage.listed, 1);
+  assert.equal(readSessionCalls, 0);
+
+  const csv = await ctx.routes[0].fetch(request(
+    'http://127.0.0.1/api/usage-insights?window=all&format=csv&table=summary',
+  ));
+  assert.equal(csv.status, 200);
+  assert.equal(readSessionCalls, 0, 'projection JSON 与 CSV 都不得读取完整日志');
+});
+
+test('workspace 缺省继承 config，显式空值表示全部工作区', async () => {
+  const alpha = '/Users/example/project-alpha';
+  const beta = '/Users/example/project-beta';
+  const ctx = makeCtx(
+    [workspaceRecord('alpha', alpha), workspaceRecord('beta', beta)],
+    { values: { alpha: VALUES.s1, beta: VALUES.s2 } },
+  );
+  apply(ctx, { window: 'all', workspace: beta });
+
+  const inherited = await (await ctx.routes[0].fetch(request(
+    'http://127.0.0.1/api/usage-insights?window=all',
+  ))).json();
+  assert.equal(inherited.workspace, beta);
+  assert.equal(inherited.report.coverage.listed, 1);
+
+  const all = await (await ctx.routes[0].fetch(request(
+    'http://127.0.0.1/api/usage-insights?window=all&workspace=',
+  ))).json();
+  assert.equal(all.workspace, null);
+  assert.equal(all.report.coverage.listed, 2);
+  assert.equal(all.facets.workspaces.length, 2);
+});
+
+test('coverage 区分候选全集和当前窗口内的缺缓存会话', async () => {
+  const now = Date.now();
+  const ctx = makeCtx(
+    [
+      workspaceRecord('recent-with-cache', '/Users/example/project-alpha', now - 60_000),
+      workspaceRecord('recent-missing', '/Users/example/project-alpha', now - 60_000),
+      workspaceRecord('old-missing', '/Users/example/project-alpha', now - 90 * 24 * 3600 * 1000),
+    ],
+    { values: { 'recent-with-cache': VALUES.s1 } },
+  );
+  apply(ctx, { window: '24h' });
+
+  let readSessionCalls = 0;
+  ctx.sessionQuery.readSession = async () => {
+    readSessionCalls += 1;
+    return { session: {}, events: [] };
+  };
+  const body = await (await ctx.routes[0].fetch(request(
+    'http://127.0.0.1/api/usage-insights?window=24h',
+  ))).json();
+  assert.deepEqual(body.report.coverage, {
+    listed: 3,
+    inWindow: 2,
+    withoutCacheRecord: 2,
+    withoutCacheRecordInWindow: 1,
+  });
+  assert.equal(readSessionCalls, 0);
+});
+
 test('没有缓存记录的会话被计入 coverage.withoutCacheRecord，但不让请求失败', async () => {
   const ctx = setup();
   const response = await ctx.routes[0].fetch(request('http://127.0.0.1/api/usage-insights?window=all'));
@@ -144,6 +251,7 @@ test('单个会话的投影读取抛异常时，整体报告仍然成功', async
   // s1 退化零值，只剩 s2 的 400k
   assert.equal(body.report.totals.tokens.total, 400_000);
   assert.equal(body.report.coverage.withoutCacheRecord, 2);
+  assert.equal(body.report.coverage.withoutCacheRecordInWindow, 2);
 });
 
 test('未配置价目表时报告里明确标注不可用，而不是给 0 元', async () => {
@@ -537,7 +645,10 @@ test('workspace 过滤在默认投影模式下也生效', async () => {
   const ctx = setup();
   const response = await ctx.routes[0].fetch(request('http://127.0.0.1/api/usage-insights?workspace=/no-match'));
   const body = await response.json();
+  assert.equal(body.workspace, '/no-match');
   assert.equal(body.report.totals.sessions, 0);
+  assert.equal(body.facets.workspaces.length, 1);
+  assert.equal(body.facets.workspaces[0].cwd, '/Users/example/project-alpha');
   assert.equal('eventAnalysis' in body.report, false);
 });
 

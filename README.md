@@ -17,7 +17,7 @@
 ## 🏆 项目亮点
 
 ### 工程质量保证
-- ✅ **203个测试用例** - usage-insights 108个 + session-search 58个 + devkit 37个
+- ✅ **237个测试用例** - usage-insights 123个 + session-search 58个 + devkit 56个
 - ✅ **31处变异测试** - 注入真实bug，100%被捕获，证明测试有效
 - ✅ **契约化导出** - JSON schemaVersion=1，CSV带BOM+公式注入防护
 - ✅ **API逐一核对** - 从官方已构建源码验证，不是猜的
@@ -84,6 +84,8 @@ node packages/devkit/bin/dsh-devkit.mjs install packages/usage-insights
 3. 粘贴 `packages/usage-insights` 的**绝对路径**
 4. **Install** → 完成后选 **Enable now**
 5. 左侧栏出现柱状图图标，点开即是面板
+
+面板支持按时间窗和工作区筛选。工作区选项来自未过滤的会话列表；选择「全部工作区」会显式覆盖 config 中可能存在的默认 workspace。面板还提供 `summary`、`workspace`、`daily`、`sessions` 四种 CSV 下载，按当前实际筛选重新生成；`sessions` 是当前窗口的全量明细，不是 Top N。若当前窗口有会话缺少投影缓存，面板会显示数量并提示总量可能偏低。
 
 ### 2. 不想装插件也能看数 / 导出
 
@@ -230,7 +232,7 @@ packages/usage-insights/
 ├── lib/pricing.js      价目表与成本估算
 ├── lib/event-analysis.js 事件索引：seq 游标、事件日期、模型/路由与预算（无正文快照）
 ├── client.js           Client 半边：左侧栏图标 + 面板（React，无构建步骤，zh/en 双语）
-└── test/               108 个用例
+└── test/               123 个用例
 
 packages/session-search/
 ├── index.js            纯 Host：手写工具定义并注册（不 import 任何官方包）
@@ -263,8 +265,8 @@ ctx.slots.register({ name: 'main', key: 'usage-insights' }, Panel)   // key 必�
 
 **已验证：**
 
-- `packages/devkit/test` 37 个用例：校验器 28、目录读取 2、文档与源码提取 3、CLI 3、模板自测 1
-- `packages/usage-insights/test` 108 个用例：聚合核心 27、事件分析 8、Host 集成 29、Client 契约 17、导出契约 22、真实 CLI 4
+- `packages/devkit/test` 56 个用例：校验器 28、目录读取 2、文档与源码提取 9、输出路径守卫 8、脚手架 5、CLI 3、模板自测 1
+- `packages/usage-insights/test` 123 个用例：聚合核心 28、事件分析 9、Host 集成 32、Client 契约 27、导出契约 23、真实 CLI 4
 - `packages/session-search/test` 58 个用例：纯逻辑 28（候选截断/Unicode 边界/排序）、工具注册与执行 30
 - **变异测试**：先后注入 23 个真实缺陷（按天重复累加、命中率分母用错、面板 key 不一致、
   字面颜色、成本退化 0 元、金额措辞丢失、时间窗只筛不标注、en 词典缺键、
@@ -331,7 +333,7 @@ ctx.slots.register({ name: 'main', key: 'usage-insights' }, Panel)   // key 必�
 ## 开发
 
 ```bash
-npm test          # 203 个用例：默认 201 个通过，2 个真实缓存用例跳过
+npm test          # 237 个用例：默认 235 个通过，2 个真实缓存用例跳过
 npm run test:real # 显式读取本机缓存，执行真实数据 + 模拟 Host 交叉验证
 npm run check     # 插件包静态校验
 npm run docs      # 刷新官方文档缓存并清理过期生成文件

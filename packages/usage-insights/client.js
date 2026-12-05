@@ -44,10 +44,16 @@ window.__ModuleLoader__.load({
         win7d: '7 天',
         win30d: '30 天',
         winAll: '全部',
+        workspaceFilter: '工作区',
+        allWorkspaces: '全部工作区',
+        exportTableLabel: '导出 CSV 表',
+        exportDownload: '下载 CSV',
+        exportRegenerateTitle: '按当前筛选重新生成 CSV',
         statTokens: 'Token 总量',
         statCache: '缓存命中率',
         statOutput: '输出 token',
         statCost: '估算成本',
+        coverageMissing: '当前窗口有 {count} 个会话缺少投影缓存，总量可能偏低。',
         hintSessions: '{withUsage}/{total} 个会话有用量',
         hintCacheRead: '缓存读取 {value}',
         hintTurns: '轮次 {turns} / 步 {steps}',
@@ -103,10 +109,17 @@ window.__ModuleLoader__.load({
         win7d: '7 days',
         win30d: '30 days',
         winAll: 'All',
+        workspaceFilter: 'Workspace',
+        allWorkspaces: 'All workspaces',
+        exportTableLabel: 'CSV table',
+        exportDownload: 'Download CSV',
+        exportRegenerateTitle: 'Generate a new CSV using the current filters',
         statTokens: 'Total tokens',
         statCache: 'Cache hit rate',
         statOutput: 'Output tokens',
         statCost: 'Estimated cost',
+        coverageMissing:
+          'Projection cache is missing for {count} session(s) in this window; totals may be understated.',
         hintSessions: '{withUsage}/{total} sessions with usage',
         hintCacheRead: 'Cache reads {value}',
         hintTurns: '{turns} turns / {steps} steps',
@@ -159,6 +172,16 @@ window.__ModuleLoader__.load({
       return template.replace(/\{(\w+)\}/g, (match, name) =>
         name in params ? String(params[name]) : match,
       );
+    }
+
+    function buildQuery({ window, workspace, format, table } = {}) {
+      const params = new URLSearchParams();
+      for (const [key, value] of [['window', window], ['format', format], ['table', table]]) {
+        if (value !== null && value !== undefined && value !== '') params.append(key, value);
+      }
+      if (workspace !== undefined) params.append('workspace', workspace ?? '');
+      const query = params.toString();
+      return query === '' ? '' : `?${query}`;
     }
 
     /**
@@ -421,6 +444,26 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function CoverageWarning({ count, t }) {
+      if (!Number.isFinite(count) || count <= 0) return null;
+      return h(
+        'div',
+        {
+          role: 'alert',
+          style: {
+            ...T.xs,
+            color: C.text2,
+            background: C.cardAlt,
+            border: `1px solid ${C.warn}`,
+            borderRadius: radius.md,
+            padding: '10px 12px',
+            marginTop: 14,
+          },
+        },
+        t('coverageMissing', { count }),
+      );
+    }
+
     function Table({ head, rows }) {
       return h(
         'div',
@@ -504,18 +547,20 @@ window.__ModuleLoader__.load({
     function Panel({ t, locale }) {
       useLocaleRefresh(locale);
       const [windowKind, setWindowKind] = React.useState(null);
+      const [workspace, setWorkspace] = React.useState(undefined);
+      const [exportTable, setExportTable] = React.useState('summary');
       const [state, setState] = React.useState({ status: 'loading' });
       const activeController = React.useRef(null);
       const requestSerial = React.useRef(0);
 
       const load = React.useCallback(
-        (kind) => {
+        ({ windowKind, workspace }) => {
           activeController.current?.abort();
           const controller = new AbortController();
           activeController.current = controller;
           const requestId = ++requestSerial.current;
           setState({ status: 'loading' });
-          const suffix = kind === null ? '' : `?window=${encodeURIComponent(kind)}`;
+          const suffix = buildQuery({ window: windowKind, workspace });
           fetch(`${DATA_PATH}${suffix}`, {
             credentials: 'same-origin',
             headers: { accept: 'application/json' },
@@ -547,7 +592,7 @@ window.__ModuleLoader__.load({
         [],
       );
 
-      React.useEffect(() => load(windowKind), [load, windowKind]);
+      React.useEffect(() => load({ windowKind, workspace }), [load, windowKind, workspace]);
 
       const shell = (children) =>
         h(
@@ -586,7 +631,7 @@ window.__ModuleLoader__.load({
             {
               key: 'retry',
               type: 'button',
-              onClick: () => load(windowKind),
+              onClick: () => load({ windowKind, workspace }),
               style: {
                 ...T.xs,
                 padding: '6px 12px',
@@ -609,6 +654,22 @@ window.__ModuleLoader__.load({
 
       const totals = report.totals;
       const cost = report.cost ?? { available: false };
+      const workspaceFacets = Array.isArray(state.data?.facets?.workspaces)
+        ? state.data.facets.workspaces
+        : [];
+      const labelCounts = new Map();
+      for (const facet of workspaceFacets) {
+        labelCounts.set(facet.label, (labelCounts.get(facet.label) ?? 0) + 1);
+      }
+      const selectedWorkspace = workspace === undefined
+        ? (state.data?.workspace ?? '')
+        : (workspace ?? '');
+      const exportHref = `${DATA_PATH}${buildQuery({
+        window: state.data?.window ?? report.window?.kind ?? 'all',
+        workspace: state.data?.workspace ?? null,
+        format: 'csv',
+        table: exportTable,
+      })}`;
 
       return shell([
         h(
@@ -629,10 +690,77 @@ window.__ModuleLoader__.load({
             ],
           }),
           h(
+            'select',
+            {
+              'aria-label': t('workspaceFilter'),
+              title: t('workspaceFilter'),
+              value: selectedWorkspace,
+              onChange: (event) => {
+                const value = event.target.value;
+                setWorkspace(value === '' ? null : value);
+              },
+              style: {
+                ...T.xs,
+                maxWidth: 260,
+                minWidth: 0,
+                padding: '5px 8px',
+                borderRadius: radius.sm,
+                border: `1px solid ${C.border}`,
+                background: C.card,
+                color: C.text2,
+              },
+            },
+            h('option', { value: '' }, t('allWorkspaces')),
+            workspaceFacets.map((facet) =>
+              h(
+                'option',
+                { key: facet.cwd, value: facet.cwd },
+                labelCounts.get(facet.label) > 1 ? facet.cwd : facet.label,
+              ),
+            ),
+          ),
+          h(
+            'select',
+            {
+              'aria-label': t('exportTableLabel'),
+              title: t('exportTableLabel'),
+              value: exportTable,
+              onChange: (event) => setExportTable(event.target.value),
+              style: {
+                ...T.xs,
+                padding: '5px 8px',
+                borderRadius: radius.sm,
+                border: `1px solid ${C.border}`,
+                background: C.card,
+                color: C.text2,
+              },
+            },
+            ['summary', 'workspace', 'daily', 'sessions'].map((table) =>
+              h('option', { key: table, value: table }, table),
+            ),
+          ),
+          h(
+            'a',
+            {
+              href: exportHref,
+              title: t('exportRegenerateTitle'),
+              style: {
+                ...T.xs,
+                padding: '5px 10px',
+                borderRadius: radius.sm,
+                border: `1px solid ${C.border}`,
+                background: C.card,
+                color: C.text2,
+                textDecoration: 'none',
+              },
+            },
+            t('exportDownload'),
+          ),
+          h(
             'button',
             {
               type: 'button',
-              onClick: () => load(windowKind),
+              onClick: () => load({ windowKind, workspace }),
               title: t('refreshTitle'),
               style: {
                 ...T.xs,
@@ -647,6 +775,12 @@ window.__ModuleLoader__.load({
             t('refresh'),
           ),
         ),
+
+        h(CoverageWarning, {
+          key: 'coverage-warning',
+          count: report.coverage?.withoutCacheRecordInWindow,
+          t,
+        }),
 
         h(
           'div',

@@ -81,7 +81,7 @@ This plugin has zero runtime dependencies:
 You can verify the security claims by:
 1. Running static checks: `node packages/devkit/bin/dsh-devkit.mjs check packages/usage-insights`
 2. Reading the source code and tests
-3. Running tests: `npm test` (108 usage-insights cases, including export validation)
+3. Running tests: `npm test` (123 usage-insights cases, including export validation)
 4. Inspecting network traffic for plugin-initiated external requests
 
 ## Known Limitations

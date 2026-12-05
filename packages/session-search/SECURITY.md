@@ -79,7 +79,7 @@ This plugin has zero runtime dependencies:
 You can verify the security claims by:
 1. Running static checks: `node packages/devkit/bin/dsh-devkit.mjs check packages/session-search`
 2. Reading the source code and tests
-3. Running tests: `npm test` (54 session-search cases, including schema validation)
+3. Running tests: `npm test` (58 session-search cases, including schema validation)
 4. Inspecting the tool registration (parameters schema uses only official subset)
 
 ## Known Limitations

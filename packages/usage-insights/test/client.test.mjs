@@ -340,8 +340,48 @@ function asciiReport(overrides = {}) {
   };
 }
 
-function readyFetch(report) {
-  return async () => ({ ok: true, status: 200, json: async () => ({ ok: true, report }) });
+function readyFetch(report, overrides = {}) {
+  const workspaces = (report.byWorkspace ?? []).map((workspace) => ({
+    cwd: workspace.cwd,
+    label: workspace.label,
+  }));
+  return async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      window: report.window?.kind ?? 'all',
+      workspace: null,
+      facets: { workspaces },
+      ...overrides,
+      report,
+    }),
+  });
+}
+
+function findWorkspaceSelect(tree) {
+  return expandTree(tree).find((node) =>
+    node.type === 'select' &&
+    (node.children ?? []).some((child) => child.type === 'option' && child.props.value === ''),
+  );
+}
+
+function optionLabels(select) {
+  return (select.children ?? []).map((option) => option.children?.[0]);
+}
+
+function findExportSelect(tree) {
+  return expandTree(tree).find((node) =>
+    node.type === 'select' &&
+    (node.children ?? []).some((child) => child.type === 'option' && child.props.value === 'summary') &&
+    (node.children ?? []).some((child) => child.type === 'option' && child.props.value === 'sessions'),
+  );
+}
+
+function findCsvLink(tree) {
+  return expandTree(tree).find((node) =>
+    node.type === 'a' && new URL(node.props?.href ?? '', 'http://local').searchParams.get('format') === 'csv',
+  );
 }
 
 /** 渲染一次面板并把 effect 跑完，返回最终树。 */
@@ -808,6 +848,375 @@ test('切换时间窗后旧响应不能覆盖新报告', async () => {
     const strings = collectStrings(tree).join(' | ');
     assert.match(strings, /newer report/);
     assert.doesNotMatch(strings, /older report/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('选择工作区后精确传递原始路径并使用短标签', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const alpha = '/Users/example/project-alpha';
+  const beta = '/Users/example/project beta';
+  const facets = [
+    { cwd: alpha, label: 'project-alpha' },
+    { cwd: beta, label: 'project beta' },
+  ];
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    const selected = new URL(url, 'http://local').searchParams.get('workspace');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        window: 'all',
+        workspace: selected,
+        facets: { workspaces: facets },
+        report: asciiReport(),
+      }),
+    };
+  };
+
+  try {
+    const tree = await renderReady(panel, propsFor(panel));
+    const select = findWorkspaceSelect(tree);
+    assert.ok(select, '面板必须提供工作区选择器');
+    assert.ok(optionLabels(select).includes('project beta'));
+
+    select.props.onChange({ target: { value: beta } });
+    RUNTIME.beginRender();
+    panel.component(propsFor(panel));
+    for (const effect of RUNTIME.takeEffects()) effect();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(requests.length, 2);
+    const params = new URL(requests[1].url, 'http://local').searchParams;
+    assert.equal(params.get('workspace'), beta);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('显式全部工作区用 workspace= 覆盖 config 默认值', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const configured = '/config/default';
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    const params = new URL(url, 'http://local').searchParams;
+    const selected = params.has('workspace') ? params.get('workspace') : configured;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        window: 'all',
+        workspace: selected === '' ? null : selected,
+        facets: { workspaces: [{ cwd: configured, label: 'default' }] },
+        report: asciiReport(),
+      }),
+    };
+  };
+
+  try {
+    const tree = await renderReady(panel, propsFor(panel));
+    const select = findWorkspaceSelect(tree);
+    assert.equal(select.props.value, configured);
+    select.props.onChange({ target: { value: '' } });
+    RUNTIME.beginRender();
+    panel.component(propsFor(panel));
+    for (const effect of RUNTIME.takeEffects()) effect();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(requests.length, 2);
+    const params = new URL(requests[1].url, 'http://local').searchParams;
+    assert.equal(params.has('workspace'), true);
+    assert.equal(params.get('workspace'), '');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('重复工作区标签显示完整 cwd，唯一标签保持简短', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const facets = [
+    { cwd: '/one/app', label: 'app' },
+    { cwd: '/two/app', label: 'app' },
+    { cwd: '/three/solo', label: 'solo' },
+  ];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = readyFetch(asciiReport(), { facets: { workspaces: facets } });
+
+  try {
+    const tree = await renderReady(panel, propsFor(panel));
+    const select = findWorkspaceSelect(tree);
+    const options = select.children;
+    assert.equal(options[1].children[0], '/one/app');
+    assert.equal(options[2].children[0], '/two/app');
+    assert.equal(options[3].children[0], 'solo');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('空 facets 和空报告仍能渲染工作区选择器', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const empty = asciiReport({
+    totals: {
+      ...asciiReport().totals,
+      sessions: 0,
+      sessionsWithUsage: 0,
+      liveSessions: 0,
+    },
+    byWorkspace: [],
+    byDay: [],
+    topSessions: [],
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = readyFetch(empty, { facets: { workspaces: [] }, workspace: '/empty' });
+
+  try {
+    const tree = await renderReady(panel, propsFor(panel));
+    const select = findWorkspaceSelect(tree);
+    assert.ok(select);
+    assert.equal(select.children.length, 1);
+    assert.match(collectStrings(tree).join(' | '), /Token 总量/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('连续选择工作区会取消旧请求且旧响应不能覆盖新报告', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const alpha = '/Users/example/project-alpha';
+  const beta = '/Users/example/project-beta';
+  const facets = [
+    { cwd: alpha, label: 'project-alpha' },
+    { cwd: beta, label: 'project-beta' },
+  ];
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  const response = (title, workspace) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      window: 'all',
+      workspace,
+      facets: { workspaces: facets },
+      report: asciiReport({
+        topSessions: [{ ...asciiReport().topSessions[0], title }],
+      }),
+    }),
+  });
+  globalThis.fetch = (url, options) => {
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    requests.push({ url, options, resolve });
+    return promise;
+  };
+
+  try {
+    RUNTIME.beginRender();
+    panel.component(propsFor(panel));
+    for (const effect of RUNTIME.takeEffects()) effect();
+    requests[0].resolve(response('initial report', null));
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    RUNTIME.beginRender();
+    const tree = panel.component(propsFor(panel));
+    const select = findWorkspaceSelect(tree);
+    select.props.onChange({ target: { value: alpha } });
+    RUNTIME.beginRender();
+    panel.component(propsFor(panel));
+    for (const effect of RUNTIME.takeEffects()) effect();
+    assert.equal(requests.length, 2);
+
+    select.props.onChange({ target: { value: beta } });
+    RUNTIME.beginRender();
+    panel.component(propsFor(panel));
+    for (const effect of RUNTIME.takeEffects()) effect();
+    assert.equal(requests.length, 3);
+    assert.equal(requests[1].options.signal.aborted, true);
+
+    requests[2].resolve(response('newer workspace report', beta));
+    await new Promise((resolve) => setImmediate(resolve));
+    requests[1].resolve(response('older workspace report', alpha));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    RUNTIME.beginRender();
+    const strings = collectStrings(panel.component(propsFor(panel))).join(' | ');
+    assert.match(strings, /newer workspace report/);
+    assert.doesNotMatch(strings, /older workspace report/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('导出链接跟随 ready 响应和四种合法表选择', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const report = asciiReport({ window: { kind: '30d' } });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = readyFetch(report, { window: '30d', workspace: null });
+
+  try {
+    let tree = await renderReady(panel, propsFor(panel));
+    const select = findExportSelect(tree);
+    assert.ok(select, '必须提供导出表选择器');
+    assert.deepEqual(
+      select.children.map((option) => option.props.value),
+      ['summary', 'workspace', 'daily', 'sessions'],
+    );
+
+    select.props.onChange({ target: { value: 'sessions' } });
+    RUNTIME.beginRender();
+    tree = panel.component(propsFor(panel));
+    const anchor = findCsvLink(tree);
+    assert.ok(anchor, '必须提供 CSV 下载链接');
+    const params = new URL(anchor.props.href, 'http://local').searchParams;
+    assert.equal(params.get('window'), '30d');
+    assert.equal(params.get('workspace'), '');
+    assert.equal(params.get('format'), 'csv');
+    assert.equal(params.get('table'), 'sessions');
+    assert.equal(params.has('analysis'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('导出链接保留 Unicode 工作区路径', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const workspace = '/Users/example/项目 β';
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = readyFetch(asciiReport(), { window: '7d', workspace });
+
+  try {
+    const tree = await renderReady(panel, propsFor(panel));
+    const anchor = findCsvLink(tree);
+    const params = new URL(anchor.props.href, 'http://local').searchParams;
+    assert.equal(params.get('workspace'), workspace);
+    assert.equal(params.get('table'), 'summary');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('刷新进入加载态后不保留旧 CSV 下载链接', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const ctx = makeCtx({ locale: createFakeLocale() });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (url, options) => {
+    calls += 1;
+    if (calls === 1) return readyFetch(asciiReport(), { window: '7d' })(url, options);
+    return new Promise(() => {});
+  };
+
+  try {
+    const ready = await renderReady(panel, propsFor(panel));
+    assert.ok(findCsvLink(ready));
+    const refresh = expandTree(ready).find((node) => node.props?.title === '重新汇总');
+    refresh.props.onClick();
+    RUNTIME.beginRender();
+    const loading = panel.component(propsFor(panel));
+    assert.equal(findCsvLink(loading), undefined);
+    assert.match(collectStrings(loading).join(' | '), /正在汇总会话数据/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('窗口内缺缓存警告按计数出现或消失', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const cases = [
+      {
+        coverage: { listed: 3, inWindow: 2, withoutCacheRecord: 2, withoutCacheRecordInWindow: 2 },
+        alerts: 1,
+      },
+      {
+        coverage: { listed: 3, inWindow: 2, withoutCacheRecord: 2, withoutCacheRecordInWindow: 0 },
+        alerts: 0,
+      },
+      {
+        coverage: { listed: 3, inWindow: 2, withoutCacheRecord: 2 },
+        alerts: 0,
+      },
+    ];
+    for (const [index, item] of cases.entries()) {
+      RUNTIME = createReact();
+      const { module } = instantiate();
+      const ctx = makeCtx({ locale: createFakeLocale() });
+      module.apply(ctx);
+      const [, panel] = ctx.registrations;
+      globalThis.fetch = readyFetch(asciiReport({ coverage: item.coverage }));
+      const tree = await renderReady(panel, propsFor(panel));
+      const alerts = expandTree(tree).filter((node) => node.props?.role === 'alert');
+      assert.equal(alerts.length, item.alerts, `case ${index}`);
+      if (item.alerts === 1) {
+        const strings = collectStrings(tree).join(' | ');
+        assert.match(strings, /2 个会话/);
+        assert.match(strings, /总量可能偏低/);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('英文缺缓存警告说明总量可能偏低且无中文泄漏', async () => {
+  RUNTIME = createReact();
+  const { module } = instantiate();
+  const locale = createFakeLocale();
+  const ctx = makeCtx({ locale });
+  module.apply(ctx);
+  const [, panel] = ctx.registrations;
+  locale.setActive('en');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = readyFetch(asciiReport({
+    coverage: { listed: 3, inWindow: 2, withoutCacheRecord: 2, withoutCacheRecordInWindow: 2 },
+  }));
+
+  try {
+    const tree = await renderReady(panel, propsFor(panel));
+    const strings = collectStrings(tree);
+    assert.match(strings.join(' | '), /totals may be understated/);
+    assert.deepEqual(strings.filter((value) => CJK.test(value)), []);
   } finally {
     globalThis.fetch = originalFetch;
   }
